@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: examvision-ai-ml-api
+    runtime: python
+    rootDir: "Exam Vision/ml_pipeline"
+    plan: free
+    buildCommand: pip install --no-cache-dir -r requirements-deploy.txt
+    startCommand: uvicorn api_server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: CONFIDENCE_THRESHOLD
+        value: "0.80"
+      - key: BLUR_LAPLACIAN_THRESHOLD
+        value: "85.0"
+      - key: SENTENCE_TRANSFORMER_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
+      - key: VLM_PROVIDER
+        value: gemini
+      - key: VLM_API_KEY
+        sync: false

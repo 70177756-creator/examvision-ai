@@ -1,0 +1,499 @@
+{
+  "experiment_config": {
+    "random_state": 42,
+    "split_ratio": "70/15/15 (train/val/test)",
+    "group_column": "student_id",
+    "cross_validation_folds": 5,
+    "compute_hardware": {
+      "platform": "local_dev",
+      "device": "cpu",
+      "gpu_name": null,
+      "cuda_available": false
+    },
+    "finetuned_sentence_transformer": null
+  },
+  "splits": {
+    "mcq_classification_split": {
+      "random_state": 42,
+      "grouped_by": "student_id",
+      "zero_student_leakage_verified": true,
+      "unique_students": {
+        "train": 56,
+        "val": 12,
+        "test": 12
+      },
+      "row_counts": {
+        "train": 560,
+        "val": 120,
+        "test": 120
+      },
+      "row_proportions": {
+        "train": 0.7,
+        "val": 0.15,
+        "test": 0.15
+      }
+    },
+    "short_answer_regression_split": {
+      "random_state": 42,
+      "grouped_by": "student_id",
+      "zero_student_leakage_verified": true,
+      "unique_students": {
+        "train": 65,
+        "val": 14,
+        "test": 15
+      },
+      "row_counts": {
+        "train": 450,
+        "val": 75,
+        "test": 90
+      },
+      "row_proportions": {
+        "train": 0.7317,
+        "val": 0.122,
+        "test": 0.1463
+      }
+    }
+  },
+  "mcq_classification": {
+    "selected_production_model": "logistic_regression",
+    "models": {
+      "logistic_regression": {
+        "cv_5fold": {
+          "f1_macro_mean": 1.0,
+          "f1_macro_std": 0.0,
+          "accuracy_mean": 1.0,
+          "roc_auc_ovr_macro_mean": 1.0
+        },
+        "validation_metrics": {
+          "accuracy": 1.0,
+          "precision_macro": 1.0,
+          "precision_weighted": 1.0,
+          "recall_macro": 1.0,
+          "recall_weighted": 1.0,
+          "f1_macro": 1.0,
+          "f1_weighted": 1.0,
+          "roc_auc_ovr_macro": 1.0,
+          "roc_auc_ovr_weighted": 1.0,
+          "class_labels": [
+            "A",
+            "AMBIGUOUS",
+            "B",
+            "C",
+            "D"
+          ],
+          "confusion_matrix": [
+            [
+              32,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              3,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              36,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              28,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              21
+            ]
+          ],
+          "per_class_metrics": {
+            "A": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "AMBIGUOUS": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "B": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "C": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "D": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            }
+          }
+        },
+        "test_metrics": {
+          "accuracy": 1.0,
+          "precision_macro": 1.0,
+          "precision_weighted": 1.0,
+          "recall_macro": 1.0,
+          "recall_weighted": 1.0,
+          "f1_macro": 1.0,
+          "f1_weighted": 1.0,
+          "roc_auc_ovr_macro": 1.0,
+          "roc_auc_ovr_weighted": 1.0,
+          "class_labels": [
+            "A",
+            "AMBIGUOUS",
+            "B",
+            "C",
+            "D"
+          ],
+          "confusion_matrix": [
+            [
+              31,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              12,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              28,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              27,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              22
+            ]
+          ],
+          "per_class_metrics": {
+            "A": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "AMBIGUOUS": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "B": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "C": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "D": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            }
+          }
+        }
+      },
+      "random_forest": {
+        "cv_5fold": {
+          "f1_macro_mean": 0.99775,
+          "f1_macro_std": 0.00449,
+          "accuracy_mean": 0.99875,
+          "roc_auc_ovr_macro_mean": 0.99998
+        },
+        "validation_metrics": {
+          "accuracy": 1.0,
+          "precision_macro": 1.0,
+          "precision_weighted": 1.0,
+          "recall_macro": 1.0,
+          "recall_weighted": 1.0,
+          "f1_macro": 1.0,
+          "f1_weighted": 1.0,
+          "roc_auc_ovr_macro": 1.0,
+          "roc_auc_ovr_weighted": 1.0,
+          "class_labels": [
+            "A",
+            "AMBIGUOUS",
+            "B",
+            "C",
+            "D"
+          ],
+          "confusion_matrix": [
+            [
+              32,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              3,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              36,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              28,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              21
+            ]
+          ],
+          "per_class_metrics": {
+            "A": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "AMBIGUOUS": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "B": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "C": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "D": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            }
+          }
+        },
+        "test_metrics": {
+          "accuracy": 0.99167,
+          "precision_macro": 0.99286,
+          "precision_weighted": 0.99196,
+          "recall_macro": 0.98333,
+          "recall_weighted": 0.99167,
+          "f1_macro": 0.98767,
+          "f1_weighted": 0.99156,
+          "roc_auc_ovr_macro": 1.0,
+          "roc_auc_ovr_weighted": 1.0,
+          "class_labels": [
+            "A",
+            "AMBIGUOUS",
+            "B",
+            "C",
+            "D"
+          ],
+          "confusion_matrix": [
+            [
+              31,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              11,
+              0,
+              1,
+              0
+            ],
+            [
+              0,
+              0,
+              28,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              27,
+              0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              22
+            ]
+          ],
+          "per_class_metrics": {
+            "A": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "AMBIGUOUS": {
+              "precision": 1.0,
+              "recall": 0.91667,
+              "f1_score": 0.95652
+            },
+            "B": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            },
+            "C": {
+              "precision": 0.96429,
+              "recall": 1.0,
+              "f1_score": 0.98182
+            },
+            "D": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1_score": 1.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "short_answer_rubric_calibration": {
+    "selected_production_model": "random_forest_regressor",
+    "models": {
+      "ridge_regression": {
+        "cv_5fold": {
+          "mae_mean": 0.67789,
+          "mae_std": 0.06743,
+          "rmse_mean": 0.96512,
+          "rmse_std": 0.06531,
+          "r2_mean": 0.55072
+        },
+        "validation_metrics": {
+          "mae": 0.42528,
+          "rmse": 0.65428,
+          "r2": 0.68873
+        },
+        "test_metrics": {
+          "mae": 0.58661,
+          "rmse": 0.8483,
+          "r2": 0.63042
+        }
+      },
+      "lasso_regression": {
+        "cv_5fold": {
+          "mae_mean": 0.69879,
+          "mae_std": 0.07379,
+          "rmse_mean": 0.98267,
+          "rmse_std": 0.07121,
+          "r2_mean": 0.53556
+        },
+        "validation_metrics": {
+          "mae": 0.44934,
+          "rmse": 0.67211,
+          "r2": 0.67154
+        },
+        "test_metrics": {
+          "mae": 0.62763,
+          "rmse": 0.87836,
+          "r2": 0.60376
+        }
+      },
+      "random_forest_regressor": {
+        "cv_5fold": {
+          "mae_mean": 0.49902,
+          "mae_std": 0.06914,
+          "rmse_mean": 0.77029,
+          "rmse_std": 0.06544,
+          "r2_mean": 0.70824
+        },
+        "validation_metrics": {
+          "mae": 0.36661,
+          "rmse": 0.59644,
+          "r2": 0.74133
+        },
+        "test_metrics": {
+          "mae": 0.40831,
+          "rmse": 0.61866,
+          "r2": 0.80343
+        }
+      },
+      "pytorch_neural_mlp": {
+        "trained_on_device": "cpu",
+        "validation_metrics": {
+          "mae": 0.42209,
+          "rmse": 0.62099,
+          "r2": 0.7196
+        },
+        "test_metrics": {
+          "mae": 0.46834,
+          "rmse": 0.69153,
+          "r2": 0.7544
+        }
+      }
+    }
+  },
+  "ocr_text_evaluation": {
+    "test_split": {
+      "samples_evaluated": 90,
+      "cer": 0.02887,
+      "wer": 0.14441,
+      "rouge1_f1": 0.85537,
+      "rouge2_f1": 0.7299,
+      "rougeL_f1": 0.85537
+    },
+    "full_corpus": {
+      "samples_evaluated": 615,
+      "cer": 0.02956,
+      "wer": 0.14474,
+      "rouge1_f1": 0.85443,
+      "rouge2_f1": 0.72126,
+      "rougeL_f1": 0.8543
+    }
+  }
+}

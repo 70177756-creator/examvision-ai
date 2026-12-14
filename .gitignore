@@ -1,0 +1,41 @@
+# Environment & Secrets (NEVER commit credentials or API keys)
+.env
+.env.*
+.env.local
+ml_pipeline/.env
+!.env.example
+!ml_pipeline/.env.example
+
+# Node.js & Next.js Build Outputs
+node_modules/
+.next/
+out/
+build/
+dist/
+.vercel/
+next-env.d.ts
+*.tsbuildinfo
+
+# Python Bytecode & Virtual Environments
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# Local Databases & Temporary Storage
+.pgdata-neon-local/
+*.db
+*.sqlite
+*.sqlite3
+
+# Local Datasets, Heavy Trained Model Weights & Zip Archives
+ml_pipeline/data/
+ml_pipeline/models/
+ml_pipeline/export_bundle/
+*.zip
+*.joblib
+*.pt
+*.npz

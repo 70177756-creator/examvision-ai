@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.env
+data/raw/mcq_images/
+data/processed/augmented_images/
+data/processed/warped_pages/
+export_bundle/
+*.zip
+.venv/
+venv/

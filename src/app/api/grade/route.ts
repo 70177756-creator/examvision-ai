@@ -1,0 +1,572 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  fetchExamByIdFromDb,
+  fetchSubmissionByIdFromDb,
+  insertSubmissionInDb,
+  updateSubmissionInDb,
+} from "@/lib/dbQueries";
+import {
+  maskRollNumberToken,
+  scrubStudentPiiForExternalAi,
+} from "@/lib/piiMasker";
+import {
+  CriterionEvaluation,
+  ExamQuestion,
+  GradedQuestionResult,
+  ScannedPageRecord,
+  StudentSubmission,
+} from "@/types/exam";
+
+const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
+const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
+const VLM_API_KEY = process.env.VLM_API_KEY || "";
+const VLM_MODEL = process.env.VLM_MODEL || "gemini-2.5-flash";
+
+function normalizeText(s: string): string {
+  return (s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\+\-\*/=\^\.\(\)\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function editSimilarity(a: string, b: string): number {
+  const s1 = normalizeText(a);
+  const s2 = normalizeText(b);
+  if (!s1 && !s2) return 1;
+  if (!s1 || !s2) return 0;
+  const dp: number[][] = Array.from({ length: s1.length + 1 }, () =>
+    new Array(s2.length + 1).fill(0)
+  );
+  for (let i = 0; i <= s1.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= s2.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= s1.length; i++) {
+    for (let j = 1; j <= s2.length; j++) {
+      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return 1 - dp[s1.length][s2.length] / Math.max(s1.length, s2.length);
+}
+
+function evaluateGranularCriteria(
+  question: ExamQuestion,
+  sanitizedText: string,
+  targetScoreRatio?: number
+): CriterionEvaluation[] {
+  const cleanStu = normalizeText(sanitizedText);
+  const stuTokens = new Set(cleanStu.split(" ").filter(Boolean));
+
+  return question.rubricCriteria.map((crit) => {
+    const kws = crit.keywords.length
+      ? crit.keywords
+      : crit.description
+          .toLowerCase()
+          .split(/\W+/)
+          .filter((w) => w.length >= 4);
+
+    let hits = 0;
+    for (const kw of kws) {
+      const kClean = normalizeText(kw);
+      if (!kClean) continue;
+      if (cleanStu.includes(kClean) || stuTokens.has(kClean)) {
+        hits += 1;
+      }
+    }
+    const ratio = kws.length > 0 ? hits / kws.length : 0;
+    const satisfied =
+      ratio >= 0.45 || (targetScoreRatio !== undefined && targetScoreRatio >= 0.88);
+    const awarded = satisfied
+      ? crit.weight
+      : ratio >= 0.25
+      ? Number((crit.weight * 0.5).toFixed(2))
+      : 0;
+
+    return {
+      criterionId: crit.id,
+      description: crit.description,
+      weight: crit.weight,
+      awarded,
+      satisfied,
+    };
+  });
+}
+
+async function maybeFetchVlmJustification(
+  question: ExamQuestion,
+  piiMaskedStudentText: string,
+  maskedCandidateToken: string,
+  score: number
+): Promise<string | null> {
+  if (!VLM_API_KEY) return null;
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${VLM_MODEL}:generateContent?key=${VLM_API_KEY}`;
+    const prompt = `Candidate Token: ${maskedCandidateToken}\nQuestion: ${question.prompt}\nReference: ${question.referenceAnswer}\nSanitized Response: ${piiMaskedStudentText}\nScore: ${score}/${question.maxMarks}. Give a concise 1-sentence rubric feedback without guessing student identity.`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 80 },
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? null;
+    }
+  } catch {
+    // Fallback to deterministic justification
+  }
+  return null;
+}
+
+async function gradeSingleQuestionPiiSafe(
+  question: ExamQuestion,
+  answerInput: { text?: string; selectedOption?: string; ocrConfidence?: number },
+  studentRollNo: string,
+  studentName: string
+): Promise<{ result: GradedQuestionResult; piiRedactions: number }> {
+  const originalOcrText = (answerInput.text ?? "").trim();
+  const ocrConf = Number(answerInput.ocrConfidence ?? 0.95);
+
+  // CRITICAL PRIVACY GATE: Scrub student roll number & candidate name BEFORE any external AI call
+  const piiScrubbed = scrubStudentPiiForExternalAi(
+    originalOcrText,
+    studentRollNo,
+    studentName
+  );
+  const aiSafeText = piiScrubbed.maskedText;
+
+  // 1. MCQ Grading
+  if (question.type === "MCQ") {
+    const selected = (
+      answerInput.selectedOption ||
+      aiSafeText.replace(/^bubbled option:\s*/i, "").trim() ||
+      ""
+    ).toUpperCase();
+    const expected = (question.correctOption || question.referenceAnswer || "A").toUpperCase();
+    const isAmbiguous = !["A", "B", "C", "D"].includes(selected);
+
+    let confidence = isAmbiguous ? 0.58 : Math.min(0.98, 0.97 * ocrConf);
+    let engine = "Deterministic OMR Matcher";
+
+    if (!isAmbiguous) {
+      try {
+        const bubbleRow = {
+          A: selected === "A" ? 0.91 : 0.04,
+          B: selected === "B" ? 0.91 : 0.04,
+          C: selected === "C" ? 0.91 : 0.04,
+          D: selected === "D" ? 0.91 : 0.04,
+        };
+        const res = await fetch(`${FASTAPI_URL}/grade-mcq`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            answer_key: [expected],
+            bubble_responses: [bubbleRow],
+            marks_per_question: question.maxMarks,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          confidence = Number(Math.min(data.confidence ?? 0.96, ocrConf).toFixed(4));
+          engine = "FastAPI OpenCV OMR + LogisticRegression";
+        }
+      } catch {
+        // Fallback above
+      }
+    }
+
+    const isCorrect = !isAmbiguous && selected === expected;
+    const awarded = isCorrect ? question.maxMarks : 0;
+    const needsReview = isAmbiguous || confidence < CONFIDENCE_THRESHOLD;
+
+    return {
+      piiRedactions: piiScrubbed.redactionsApplied,
+      result: {
+        questionId: question.id,
+        questionNumber: question.number,
+        questionType: "MCQ",
+        prompt: question.prompt,
+        extractedText: selected ? `Bubbled Option: ${selected}` : "(Blank Bubble)",
+        selectedOption: selected || "BLANK",
+        awardedMarks: awarded,
+        maxMarks: question.maxMarks,
+        confidence,
+        needsHumanReview: needsReview,
+        criteriaResults: question.rubricCriteria.map((c) => ({
+          criterionId: c.id,
+          description: c.description,
+          weight: c.weight,
+          awarded: isCorrect ? c.weight : 0,
+          satisfied: isCorrect,
+        })),
+        feedback: isAmbiguous
+          ? "Ambiguous or blank OMR mark detected; routed to Human Review Queue."
+          : isCorrect
+          ? `Option ${selected} matches answer key.`
+          : `Selected ${selected}; expected ${expected}.`,
+        gradingEngine: engine,
+      },
+    };
+  }
+
+  // 2. Fill-in-the-blank Grading
+  if (question.type === "FILL_BLANK") {
+    const accepted =
+      question.acceptedBlanks && question.acceptedBlanks.length > 0
+        ? question.acceptedBlanks
+        : [question.referenceAnswer];
+
+    let bestSim = 0;
+    let exactHit = false;
+    for (const candidate of accepted) {
+      if (normalizeText(candidate) === normalizeText(aiSafeText)) {
+        exactHit = true;
+        bestSim = 1;
+        break;
+      }
+      bestSim = Math.max(bestSim, editSimilarity(candidate, aiSafeText));
+    }
+
+    const isFuzzyMatch = !exactHit && bestSim >= 0.78;
+    const satisfied = exactHit || isFuzzyMatch;
+    const awarded = satisfied ? question.maxMarks : 0;
+    const confidence = !aiSafeText
+      ? 0.42
+      : exactHit
+      ? Number((0.97 * ocrConf).toFixed(4))
+      : isFuzzyMatch
+      ? Number((0.74 * ocrConf).toFixed(4))
+      : Number((0.89 * ocrConf).toFixed(4));
+
+    return {
+      piiRedactions: piiScrubbed.redactionsApplied,
+      result: {
+        questionId: question.id,
+        questionNumber: question.number,
+        questionType: "FILL_BLANK",
+        prompt: question.prompt,
+        extractedText: originalOcrText,
+        awardedMarks: awarded,
+        maxMarks: question.maxMarks,
+        confidence,
+        needsHumanReview: confidence < CONFIDENCE_THRESHOLD,
+        criteriaResults: question.rubricCriteria.map((c) => ({
+          criterionId: c.id,
+          description: c.description,
+          weight: c.weight,
+          awarded: satisfied ? c.weight : 0,
+          satisfied,
+        })),
+        feedback: exactHit
+          ? `Exact blank match ('${aiSafeText}').`
+          : isFuzzyMatch
+          ? `Near-match ('${aiSafeText}' ~ '${question.referenceAnswer}', ${(
+              bestSim * 100
+            ).toFixed(0)}% similarity); flagged (<80% confidence) for OCR check.`
+          : `Did not match accepted blank '${question.referenceAnswer}'.`,
+        gradingEngine: "Deterministic Fuzzy Blank Matcher",
+      },
+    };
+  }
+
+  // 3. Math / Symbolic Grading (sends PII-masked `aiSafeText` to FastAPI SymPy)
+  if (question.type === "MATH") {
+    let isEquivalent = false;
+    let confidence = Number((0.72 * ocrConf).toFixed(4));
+    let feedback = "Evaluated mathematical expression against rubric criteria.";
+    let engine = "Fallback Symbolic Expression Evaluator";
+
+    try {
+      const res = await fetch(`${FASTAPI_URL}/grade-math`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference_expression: question.referenceAnswer,
+          student_expression: aiSafeText,
+          max_score: question.maxMarks,
+          ocr_confidence: ocrConf,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        isEquivalent = Boolean(data.is_equivalent);
+        confidence = Number(data.confidence ?? 0.92);
+        engine = "FastAPI SymPy Symbolic Verifier (PII-Masked)";
+        feedback = data.parse_error
+          ? `Unparseable math OCR (${data.parse_error}); routed to human review.`
+          : isEquivalent
+          ? `SymPy verified symbolic equivalence (canonical: ${data.student_canonical}).`
+          : `Not algebraically equivalent (SymPy difference: ${data.symbolic_difference}).`;
+      }
+    } catch {
+      isEquivalent =
+        normalizeText(aiSafeText).replace(/\s+/g, "") ===
+        normalizeText(question.referenceAnswer).replace(/\s+/g, "");
+      if (isEquivalent) confidence = Number((0.91 * ocrConf).toFixed(4));
+    }
+
+    const criteriaResults = isEquivalent
+      ? question.rubricCriteria.map((c) => ({
+          criterionId: c.id,
+          description: c.description,
+          weight: c.weight,
+          awarded: c.weight,
+          satisfied: true,
+        }))
+      : evaluateGranularCriteria(question, aiSafeText, 0);
+
+    const awarded = isEquivalent
+      ? question.maxMarks
+      : Number(
+          Math.min(
+            question.maxMarks,
+            criteriaResults.reduce((acc, c) => acc + c.awarded, 0)
+          ).toFixed(2)
+        );
+
+    return {
+      piiRedactions: piiScrubbed.redactionsApplied,
+      result: {
+        questionId: question.id,
+        questionNumber: question.number,
+        questionType: "MATH",
+        prompt: question.prompt,
+        extractedText: originalOcrText,
+        awardedMarks: awarded,
+        maxMarks: question.maxMarks,
+        confidence,
+        needsHumanReview: confidence < CONFIDENCE_THRESHOLD,
+        criteriaResults,
+        feedback,
+        gradingEngine: engine,
+      },
+    };
+  }
+
+  // 4. Short Answer Rubric Grading (transmits ONLY PII-scrubbed `aiSafeText` to FastAPI / VLM)
+  const allKeywords = Array.from(
+    new Set(question.rubricCriteria.flatMap((c) => c.keywords).filter(Boolean))
+  );
+
+  let fastApiNorm: number | undefined;
+  let confidence = !aiSafeText ? 0.4 : Number((0.76 * ocrConf).toFixed(4));
+  let feedback = "";
+  let engine = "Local Deterministic Rubric Scorer (PII-Masked)";
+
+  try {
+    const res = await fetch(`${FASTAPI_URL}/grade-short-answer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question: question.prompt,
+        reference_answer: question.referenceAnswer,
+        student_answer: aiSafeText, // PII-masked text ONLY!
+        rubric_keywords: allKeywords.length > 0 ? allKeywords : undefined,
+        max_score: question.maxMarks,
+        ocr_confidence: ocrConf,
+        use_vlm_if_configured: true,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      fastApiNorm = Number(data.normalized_score ?? 0);
+      confidence = Number(data.confidence ?? 0.85);
+      feedback = data.feedback || "";
+      engine = data.vlm_used
+        ? "FastAPI Sentence-Transformer + VLM (PII-Masked)"
+        : "FastAPI Sentence-Transformer + Rubric Calibrator (PII-Masked)";
+    }
+  } catch {
+    // Fallback below
+  }
+
+  const criteriaResults = evaluateGranularCriteria(question, aiSafeText, fastApiNorm);
+  const criteriaSum = criteriaResults.reduce((acc, c) => acc + c.awarded, 0);
+  const blendedAwarded =
+    fastApiNorm !== undefined
+      ? Number(
+          Math.min(
+            question.maxMarks,
+            0.55 * criteriaSum + 0.45 * (fastApiNorm * question.maxMarks)
+          ).toFixed(2)
+        )
+      : Number(Math.min(question.maxMarks, criteriaSum).toFixed(2));
+
+  if (!feedback) {
+    const vlmText = await maybeFetchVlmJustification(
+      question,
+      aiSafeText,
+      piiScrubbed.maskedRollToken,
+      blendedAwarded
+    );
+    const satCount = criteriaResults.filter((c) => c.satisfied).length;
+    feedback =
+      vlmText ||
+      `Satisfied ${satCount} of ${criteriaResults.length} rubric criteria (${blendedAwarded.toFixed(
+        1
+      )}/${question.maxMarks} marks).`;
+  }
+
+  return {
+    piiRedactions: piiScrubbed.redactionsApplied,
+    result: {
+      questionId: question.id,
+      questionNumber: question.number,
+      questionType: "SHORT_ANSWER",
+      prompt: question.prompt,
+      extractedText: originalOcrText,
+      awardedMarks: blendedAwarded,
+      maxMarks: question.maxMarks,
+      confidence,
+      needsHumanReview: confidence < CONFIDENCE_THRESHOLD,
+      criteriaResults,
+      feedback,
+      gradingEngine: engine,
+    },
+  };
+}
+
+export async function POST(req: NextRequest) {
+  const body = await req.json();
+
+  // Mode A: Re-grade a single question in PostgreSQL after teacher edits OCR text
+  if (body.mode === "regrade_question") {
+    const sub = await fetchSubmissionByIdFromDb(String(body.submissionId));
+    if (!sub) {
+      return NextResponse.json({ error: "Submission not found in PostgreSQL" }, { status: 404 });
+    }
+    const exam = await fetchExamByIdFromDb(sub.examId);
+    const question = exam?.questions.find((q) => q.id === body.questionId);
+    if (!question) {
+      return NextResponse.json({ error: "Question definition not found" }, { status: 404 });
+    }
+
+    const { result: regraded, piiRedactions } = await gradeSingleQuestionPiiSafe(
+      question,
+      {
+        text: body.editedOcrText,
+        selectedOption: body.selectedOption,
+        ocrConfidence: 0.98,
+      },
+      sub.rollNumber,
+      sub.studentName
+    );
+
+    sub.questionResults = sub.questionResults.map((qr) =>
+      qr.questionId === question.id ? regraded : qr
+    );
+    sub.totalAwarded = Number(
+      sub.questionResults.reduce((acc, q) => acc + q.awardedMarks, 0).toFixed(2)
+    );
+    sub.percentage = Number(
+      ((sub.totalAwarded / Math.max(1, sub.totalMax)) * 100).toFixed(1)
+    );
+    sub.overallConfidence = Number(
+      (
+        sub.questionResults.reduce((acc, q) => acc + q.confidence, 0) /
+        Math.max(1, sub.questionResults.length)
+      ).toFixed(4)
+    );
+    sub.needsHumanReview =
+      sub.overallConfidence < CONFIDENCE_THRESHOLD ||
+      sub.questionResults.some((q) => q.needsHumanReview);
+    if (!sub.needsHumanReview && sub.reviewStatus === "needs_review") {
+      sub.reviewStatus = "teacher_approved";
+    }
+
+    const persisted = await updateSubmissionInDb(sub);
+    return NextResponse.json({
+      submission: persisted,
+      questionResult: regraded,
+      piiProtection: {
+        rollNumberMasked: true,
+        maskedRollToken: maskRollNumberToken(sub.rollNumber),
+        ocrRedactionsApplied: piiRedactions,
+      },
+    });
+  }
+
+  // Mode B: Grade a full student exam submission & insert into PostgreSQL `submissions` + `graded_answers`
+  const exam = await fetchExamByIdFromDb(String(body.examId));
+  if (!exam) {
+    return NextResponse.json({ error: "Selected exam not found in PostgreSQL" }, { status: 404 });
+  }
+
+  const studentName = String(body.studentName || "Candidate").trim();
+  const rollNumber = String(
+    body.rollNumber || `BISE-${Math.floor(1000 + Math.random() * 9000)}`
+  ).trim();
+  const maskedRollToken = maskRollNumberToken(rollNumber);
+
+  const answersMap: Record<
+    string,
+    { text?: string; selectedOption?: string; ocrConfidence?: number }
+  > = body.answers || {};
+  const scannedPages: ScannedPageRecord[] = body.scannedPages || [];
+  const pageMinConf =
+    scannedPages.length > 0
+      ? Math.min(...scannedPages.map((p) => p.confidence))
+      : 0.95;
+
+  const questionResults: GradedQuestionResult[] = [];
+  let totalPiiRedactions = 0;
+
+  for (const q of exam.questions) {
+    const ans = answersMap[q.id] || { text: "", ocrConfidence: pageMinConf };
+    const { result, piiRedactions } = await gradeSingleQuestionPiiSafe(
+      q,
+      {
+        ...ans,
+        ocrConfidence: ans.ocrConfidence ?? pageMinConf,
+      },
+      rollNumber,
+      studentName
+    );
+    totalPiiRedactions += piiRedactions;
+    questionResults.push(result);
+  }
+
+  const totalMax = exam.questions.reduce((acc, q) => acc + q.maxMarks, 0);
+  const totalAwarded = Number(
+    questionResults.reduce((acc, q) => acc + q.awardedMarks, 0).toFixed(2)
+  );
+  const avgQConf =
+    questionResults.length > 0
+      ? questionResults.reduce((acc, q) => acc + q.confidence, 0) / questionResults.length
+      : pageMinConf;
+  const overallConfidence = Number(Math.min(pageMinConf, avgQConf).toFixed(4));
+  const anyPageFlagged = scannedPages.some((p) => p.needsHumanReview);
+  const needsHumanReview =
+    anyPageFlagged ||
+    overallConfidence < CONFIDENCE_THRESHOLD ||
+    questionResults.some((q) => q.needsHumanReview);
+
+  const newSubmission: StudentSubmission = {
+    id: `sub-${Date.now()}`,
+    examId: exam.id,
+    studentName,
+    rollNumber,
+    submittedAt: new Date().toISOString(),
+    totalAwarded,
+    totalMax,
+    percentage: Number(((totalAwarded / Math.max(1, totalMax)) * 100).toFixed(1)),
+    overallConfidence,
+    needsHumanReview,
+    reviewStatus: needsHumanReview ? "needs_review" : "auto_verified",
+    scannedPages,
+    questionResults,
+  };
+
+  const persisted = await insertSubmissionInDb(newSubmission);
+
+  return NextResponse.json({
+    submission: persisted,
+    piiProtection: {
+      rollNumberMasked: true,
+      maskedRollToken,
+      ocrRedactionsApplied: totalPiiRedactions,
+    },
+  });
+}
