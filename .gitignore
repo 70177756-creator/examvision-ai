@@ -32,6 +32,7 @@ ENV/
 *.sqlite3
 
 # Local Datasets, Heavy Trained Model Weights & Zip Archives
+data/
 ml_pipeline/data/
 ml_pipeline/models/
 ml_pipeline/export_bundle/

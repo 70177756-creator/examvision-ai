@@ -43,7 +43,7 @@ load_dotenv(BASE_DIR / ".env")
 CONFIDENCE_THRESHOLD = 0.80
 BLUR_THRESHOLD = float(os.getenv("BLUR_LAPLACIAN_THRESHOLD", "85.0"))
 VLM_PROVIDER = os.getenv("VLM_PROVIDER", "gemini").strip().lower()
-VLM_API_KEY = os.getenv("VLM_API_KEY", "").strip()
+VLM_API_KEY = (os.getenv("AI_API_KEY") or os.getenv("VLM_API_KEY") or "").strip()
 VLM_MODEL = os.getenv("VLM_MODEL", "gemini-2.5-flash").strip()
 
 # Dynamically load `03_preprocessing_cv_nlp.py` so zero CV/NLP logic is duplicated

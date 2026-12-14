@@ -19,8 +19,17 @@ import {
 
 const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
 const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
-const VLM_API_KEY = process.env.VLM_API_KEY || "";
 const VLM_MODEL = process.env.VLM_MODEL || "gemini-2.5-flash";
+
+function resolveAiApiKey(): string {
+  return (
+    process.env.AI_API_KEY ||
+    process.env.VLM_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.NVIDIA_API_KEY ||
+    ""
+  ).trim();
+}
 
 function normalizeText(s: string): string {
   return (s || "")
@@ -98,10 +107,56 @@ async function maybeFetchVlmJustification(
   maskedCandidateToken: string,
   score: number
 ): Promise<string | null> {
-  if (!VLM_API_KEY) return null;
+  const apiKey = resolveAiApiKey();
+  if (!apiKey) return null;
+  const prompt = `Candidate Token: ${maskedCandidateToken}\nQuestion: ${question.prompt}\nReference: ${question.referenceAnswer}\nSanitized Response: ${piiMaskedStudentText}\nScore: ${score}/${question.maxMarks}. Give a concise 1-sentence rubric feedback without guessing student identity.`;
+
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${VLM_MODEL}:generateContent?key=${VLM_API_KEY}`;
-    const prompt = `Candidate Token: ${maskedCandidateToken}\nQuestion: ${question.prompt}\nReference: ${question.referenceAnswer}\nSanitized Response: ${piiMaskedStudentText}\nScore: ${score}/${question.maxMarks}. Give a concise 1-sentence rubric feedback without guessing student identity.`;
+    // Auto-detect OpenAI-compatible providers (NVIDIA NIM nvapi-*, OpenRouter sk-or-*, Groq gsk_*, OpenAI/AgentRouter sk-*)
+    const isOpenAiCompat =
+      apiKey.startsWith("nvapi-") ||
+      apiKey.startsWith("sk-") ||
+      apiKey.startsWith("gsk_") ||
+      Boolean(process.env.AI_API_BASE);
+
+    if (isOpenAiCompat) {
+      const baseUrl =
+        process.env.AI_API_BASE ||
+        (apiKey.startsWith("nvapi-")
+          ? "https://integrate.api.nvidia.com/v1"
+          : apiKey.startsWith("sk-or-")
+          ? "https://openrouter.ai/api/v1"
+          : apiKey.startsWith("gsk_")
+          ? "https://api.groq.com/openai/v1"
+          : "https://api.openai.com/v1");
+      const defaultModel = apiKey.startsWith("nvapi-")
+        ? "meta/llama-3.1-70b-instruct"
+        : apiKey.startsWith("gsk_")
+        ? "llama-3.3-70b-versatile"
+        : "gpt-4o-mini";
+
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: process.env.AI_MODEL || defaultModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0,
+          max_tokens: 90,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return data?.choices?.[0]?.message?.content?.trim() ?? null;
+      }
+      return null;
+    }
+
+    // Google Gemini API
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${VLM_MODEL}:generateContent?key=${apiKey}`;
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
