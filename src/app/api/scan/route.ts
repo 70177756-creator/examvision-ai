@@ -3,6 +3,7 @@ import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchExamByIdFromDb } from "@/lib/dbQueries";
 import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
+import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
 
 const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
@@ -182,7 +183,19 @@ export async function POST(req: NextRequest) {
       ? await runNvidiaVisionHandwritingOcr(previewUrl, exam.questions)
       : null;
 
-    return NextResponse.json({ pages: [page], ocr: ocrResult });
+    // Persist scanned sheet permanently to Vercel Blob (EXAMVISION_SCANS_READ_WRITE_TOKEN)
+    const blobTarget = page.warpedDataUrl || previewUrl;
+    const blobUpload = await uploadScanToVercelBlob(blobTarget, file.name || "uploaded-sheet", mime);
+    if (blobUpload.storedInBlob) {
+      page.previewDataUrl = blobUpload.url;
+      page.warpedDataUrl = blobUpload.url;
+    }
+
+    return NextResponse.json({
+      pages: [page],
+      ocr: ocrResult,
+      storedInVercelBlob: blobUpload.storedInBlob,
+    });
   }
 
   // 2. JSON payload (Continuous Camera base64 frame OR Real Sample Sheet)
@@ -251,5 +264,21 @@ export async function POST(req: NextRequest) {
       ? await runNvidiaVisionHandwritingOcr(imageBase64, exam.questions)
       : null;
 
-  return NextResponse.json({ pages: [page], ocr: ocrResult });
+  // Persist captured camera/sample sheet to Vercel Blob so Neon stores a clean HTTPS URL
+  let storedInVercelBlob = false;
+  if (imageBase64.startsWith("data:image")) {
+    const targetData = page.warpedDataUrl || imageBase64;
+    const blobUpload = await uploadScanToVercelBlob(
+      targetData,
+      `camera-p${page.pageNumber}`,
+      "image/jpeg"
+    );
+    if (blobUpload.storedInBlob) {
+      page.previewDataUrl = blobUpload.url;
+      page.warpedDataUrl = blobUpload.url;
+      storedInVercelBlob = true;
+    }
+  }
+
+  return NextResponse.json({ pages: [page], ocr: ocrResult, storedInVercelBlob });
 }

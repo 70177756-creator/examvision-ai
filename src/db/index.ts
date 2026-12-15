@@ -80,12 +80,20 @@ const globalForDb = globalThis as unknown as {
 };
 
 function resolveCleanDatabaseUrl(): string {
-  const raw = (process.env.DATABASE_URL || "").trim().replace(/^["']|["']$/g, "");
-  if (
-    (raw.startsWith("postgres://") || raw.startsWith("postgresql://")) &&
-    !raw.includes("ep-placeholder.neon.tech")
-  ) {
-    return raw;
+  const candidates = [
+    process.env.DATABASE_URL,
+    process.env.EXAMVISION_DB_DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.EXAMVISION_DB_POSTGRES_URL,
+  ];
+  for (const candidate of candidates) {
+    const raw = (candidate || "").trim().replace(/^["']|["']$/g, "");
+    if (
+      (raw.startsWith("postgres://") || raw.startsWith("postgresql://")) &&
+      !raw.includes("ep-placeholder.neon.tech")
+    ) {
+      return raw;
+    }
   }
   return "";
 }
