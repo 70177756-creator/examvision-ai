@@ -310,6 +310,73 @@ def extract_mcq_bubble_features_from_warped(
     return features_per_q
 
 
+def extract_mcq_bubble_features_3panel(
+    sheet_bgr: np.ndarray,
+    panel_col_x: Sequence[Sequence[int]],
+    row_y: Sequence[int],
+    inner_radius: int = 12,
+    canonical_size: Tuple[int, int] = (1024, 576),
+) -> List[Dict[str, Any]]:
+    """
+    Extract quantitative OMR bubble features for real 3-panel x 10-row (30-question)
+    photographed OMR sheets (`automated_omr_grading`).
+    """
+    resized = cv2.resize(sheet_bgr, canonical_size, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    adapt_bin = apply_adaptive_threshold(gray)
+    inv_bin = 255 - adapt_bin
+
+    features_per_q: List[Dict[str, Any]] = []
+    q_num = 0
+    for col_xs in panel_col_x:
+        for cy in row_y:
+            q_num += 1
+            fill_ratios: List[float] = []
+            darkness_scores: List[float] = []
+            for cx in col_xs:
+                mask = np.zeros_like(gray, dtype=np.uint8)
+                cv2.circle(mask, (int(cx), int(cy)), inner_radius, 255, -1)
+                mask_pixels = mask > 0
+                pixel_count = max(1, int(mask_pixels.sum()))
+                binary_fill = float((inv_bin[mask_pixels] > 127).sum()) / pixel_count
+                mean_darkness = float(255.0 - gray[mask_pixels].mean()) / 255.0
+                fill_ratios.append(round(binary_fill, 5))
+                darkness_scores.append(round(mean_darkness, 5))
+
+            combined_strength = [0.6 * f + 0.4 * d for f, d in zip(fill_ratios, darkness_scores)]
+            sorted_strength = sorted(combined_strength, reverse=True)
+            max_s = sorted_strength[0]
+            second_s = sorted_strength[1]
+            margin = max_s - second_s
+            best_idx = int(np.argmax(combined_strength))
+            filled_count = sum(1 for s in combined_strength if s > 0.36)
+
+            probs = np.array(combined_strength, dtype=np.float64) + 1e-6
+            probs = probs / probs.sum()
+            entropy = float(-(probs * np.log(probs)).sum())
+
+            features_per_q.append(
+                {
+                    "question_num": q_num,
+                    "fill_A": fill_ratios[0],
+                    "fill_B": fill_ratios[1],
+                    "fill_C": fill_ratios[2],
+                    "fill_D": fill_ratios[3],
+                    "dark_A": darkness_scores[0],
+                    "dark_B": darkness_scores[1],
+                    "dark_C": darkness_scores[2],
+                    "dark_D": darkness_scores[3],
+                    "max_strength": round(max_s, 5),
+                    "second_strength": round(second_s, 5),
+                    "strength_margin": round(margin, 5),
+                    "filled_bubbles_count": int(filled_count),
+                    "bubble_entropy": round(entropy, 5),
+                    "argmax_choice_idx": best_idx,
+                }
+            )
+    return features_per_q
+
+
 # =============================================================================
 # 2. NLP PREPROCESSING, BPE TOKENIZATION, N-GRAMS & EMBEDDINGS
 # =============================================================================
@@ -549,14 +616,24 @@ def main() -> None:
             }
         )
 
-        # Extract OMR bubble features for every question row
-        q_feats = extract_mcq_bubble_features_from_warped(
-            warped_bgr,
-            num_questions=len(ann_meta["answer_key"]),
-            col_x=ann_meta["bubble_column_x"],
-            row_y_start=ann_meta["bubble_row_y_start"],
-            row_y_step=ann_meta["bubble_row_y_step"],
-        )
+        # Extract OMR bubble features for every question row (real 3-panel 30Q or 1-panel 10Q)
+        if ann_meta.get("layout") == "3_panel_30q":
+            c_w, c_h = ann_meta.get("canonical_size", [1024, 576])
+            q_feats = extract_mcq_bubble_features_3panel(
+                img_bgr,
+                panel_col_x=ann_meta["panel_column_x"],
+                row_y=ann_meta["row_y"],
+                inner_radius=int(ann_meta.get("bubble_radius", 12)),
+                canonical_size=(int(c_w), int(c_h)),
+            )
+        else:
+            q_feats = extract_mcq_bubble_features_from_warped(
+                warped_bgr,
+                num_questions=len(ann_meta["answer_key"]),
+                col_x=ann_meta["bubble_column_x"],
+                row_y_start=ann_meta["bubble_row_y_start"],
+                row_y_step=ann_meta["bubble_row_y_step"],
+            )
         for qf in q_feats:
             qf["sheet_id"] = s_row["sheet_id"]
             qf["student_id"] = s_row["student_id"]

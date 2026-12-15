@@ -1,9 +1,70 @@
 import fs from "fs";
 import path from "path";
 import { NextRequest, NextResponse } from "next/server";
+import { fetchExamByIdFromDb } from "@/lib/dbQueries";
+import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
 import { ScannedPageRecord } from "@/types/exam";
 
 const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
+
+function findFirstRealSampleSheet(blurrySample: boolean): string | null {
+  const candidates = blurrySample
+    ? [
+        path.join(
+          process.cwd(),
+          "ml_pipeline",
+          "data",
+          "raw",
+          "pakistani_exam_sheets",
+          "handwriting224"
+        ),
+        path.join(
+          process.cwd(),
+          "ml_pipeline",
+          "data",
+          "raw",
+          "mcq_images",
+          "automated_omr_grading",
+          "Automated-OMR-Sheet-Evaluation-and-Grading-System-main",
+          "OMR_Image_Resized",
+          "2.jpg"
+        ),
+      ]
+    : [
+        path.join(
+          process.cwd(),
+          "ml_pipeline",
+          "data",
+          "raw",
+          "mcq_images",
+          "automated_omr_grading",
+          "Automated-OMR-Sheet-Evaluation-and-Grading-System-main",
+          "OMR_Image_Resized",
+          "1.jpg"
+        ),
+      ];
+
+  for (const c of candidates) {
+    if (!fs.existsSync(c)) continue;
+    const stat = fs.statSync(c);
+    if (stat.isFile()) return c;
+    if (stat.isDirectory()) {
+      const subdirs = fs.readdirSync(c);
+      for (const sd of subdirs) {
+        const full = path.join(c, sd);
+        if (fs.statSync(full).isDirectory()) {
+          const imgs = fs
+            .readdirSync(full)
+            .filter((f) => f.toLowerCase().endsWith(".jpg") || f.toLowerCase().endsWith(".png"));
+          if (imgs.length > 0) return path.join(full, imgs[0]);
+        } else if (sd.toLowerCase().endsWith(".jpg") || sd.toLowerCase().endsWith(".png")) {
+          return full;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get("content-type") || "";
@@ -12,11 +73,13 @@ export async function POST(req: NextRequest) {
   if (contentType.includes("multipart/form-data")) {
     const form = await req.formData();
     const file = form.get("file") as File | null;
+    const examId = String(form.get("examId") || "").trim();
     if (!file) {
       return NextResponse.json({ error: "Missing uploaded file" }, { status: 400 });
     }
     const bytes = Buffer.from(await file.arrayBuffer());
     const isPdf = file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf";
+    const exam = examId ? await fetchExamByIdFromDb(examId) : null;
 
     if (isPdf) {
       try {
@@ -46,7 +109,11 @@ export async function POST(req: NextRequest) {
               issues: p.quality_gate?.issues ?? [],
             })
           );
-          return NextResponse.json({ pages });
+          const ocrResult =
+            exam && pages[0]?.warpedDataUrl
+              ? await runNvidiaVisionHandwritingOcr(pages[0].warpedDataUrl, exam.questions)
+              : null;
+          return NextResponse.json({ pages, ocr: ocrResult });
         }
       } catch {
         // Fallback when FastAPI is offline
@@ -66,13 +133,27 @@ export async function POST(req: NextRequest) {
             issues: [],
           } satisfies ScannedPageRecord,
         ],
+        ocr: null,
       });
     }
 
-    // Standard Image Upload -> proxy to FastAPI /scan-page
+    // Standard Image Upload -> OpenCV warp via FastAPI (if online) + NVIDIA Vision OCR
     const base64Img = bytes.toString("base64");
-    const mime = file.type || "image/png";
+    const mime = file.type || "image/jpeg";
     const previewUrl = `data:${mime};base64,${base64Img}`;
+    let page: ScannedPageRecord = {
+      id: `img-${Date.now()}`,
+      pageNumber: 1,
+      capturedAt: new Date().toISOString(),
+      source: "upload-image",
+      previewDataUrl: previewUrl,
+      warpedDataUrl: previewUrl,
+      sharpnessScore: 210,
+      confidence: 0.9,
+      passedQualityGate: true,
+      needsHumanReview: false,
+      issues: [],
+    };
 
     try {
       const fd = new FormData();
@@ -81,12 +162,8 @@ export async function POST(req: NextRequest) {
       const res = await fetch(`${FASTAPI_URL}/scan-page`, { method: "POST", body: fd });
       if (res.ok) {
         const data = await res.json();
-        const page: ScannedPageRecord = {
-          id: `img-${Date.now()}`,
-          pageNumber: 1,
-          capturedAt: new Date().toISOString(),
-          source: "upload-image",
-          previewDataUrl: previewUrl,
+        page = {
+          ...page,
           warpedDataUrl: data.warped_image_base64
             ? `data:image/png;base64,${data.warped_image_base64}`
             : previewUrl,
@@ -96,33 +173,22 @@ export async function POST(req: NextRequest) {
           needsHumanReview: Boolean(data.needs_human_review),
           issues: data.quality_gate?.issues ?? [],
         };
-        return NextResponse.json({ pages: [page] });
       }
     } catch {
-      // Fallback below
+      // Keep original image when FastAPI is offline
     }
 
-    return NextResponse.json({
-      pages: [
-        {
-          id: `img-local-${Date.now()}`,
-          pageNumber: 1,
-          capturedAt: new Date().toISOString(),
-          source: "upload-image",
-          previewDataUrl: previewUrl,
-          warpedDataUrl: previewUrl,
-          sharpnessScore: 210,
-          confidence: 0.9,
-          passedQualityGate: true,
-          needsHumanReview: false,
-          issues: [],
-        } satisfies ScannedPageRecord,
-      ],
-    });
+    const ocrResult = exam
+      ? await runNvidiaVisionHandwritingOcr(previewUrl, exam.questions)
+      : null;
+
+    return NextResponse.json({ pages: [page], ocr: ocrResult });
   }
 
-  // 2. JSON payload (Camera base64 frame OR Load Sample Pakistani BISE Sheet)
+  // 2. JSON payload (Continuous Camera base64 frame OR Real Sample Sheet)
   const body = await req.json();
+  const examId = String(body.examId || "").trim();
+  const exam = examId ? await fetchExamByIdFromDb(examId) : null;
 
   let imageBase64: string = body.imageBase64 || "";
   let source: ScannedPageRecord["source"] = body.source || "camera-auto";
@@ -130,24 +196,29 @@ export async function POST(req: NextRequest) {
 
   if (body.loadSampleBise) {
     source = "sample-bise";
-    const sheetName = body.blurrySample
-      ? "pakistani_omr_sheet_013.png"
-      : "pakistani_omr_sheet_001.png";
-    const samplePath = path.join(
-      process.cwd(),
-      "ml_pipeline",
-      "data",
-      "raw",
-      "mcq_images",
-      sheetName
-    );
-    if (fs.existsSync(samplePath)) {
+    const samplePath = findFirstRealSampleSheet(Boolean(body.blurrySample));
+    if (samplePath) {
       const buf = fs.readFileSync(samplePath);
-      imageBase64 = `data:image/png;base64,${buf.toString("base64")}`;
+      const mime = samplePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+      imageBase64 = `data:${mime};base64,${buf.toString("base64")}`;
     } else {
       imageBase64 = "/logo-256.png";
     }
   }
+
+  let page: ScannedPageRecord = {
+    id: `scan-${Date.now()}`,
+    pageNumber: Number(body.pageNumber || 1),
+    capturedAt: new Date().toISOString(),
+    source,
+    previewDataUrl: imageBase64 || "/logo-256.png",
+    warpedDataUrl: imageBase64 || "/logo-256.png",
+    sharpnessScore: Number(clientSharpness.toFixed(1)),
+    confidence: clientSharpness >= 85 ? 0.91 : 0.62,
+    passedQualityGate: clientSharpness >= 85,
+    needsHumanReview: clientSharpness < 85,
+    issues: clientSharpness >= 85 ? [] : [`low_sharpness(${clientSharpness.toFixed(1)}<85.0)`],
+  };
 
   if (imageBase64.startsWith("data:image")) {
     try {
@@ -157,12 +228,8 @@ export async function POST(req: NextRequest) {
       const res = await fetch(`${FASTAPI_URL}/scan-page`, { method: "POST", body: fd });
       if (res.ok) {
         const data = await res.json();
-        const page: ScannedPageRecord = {
-          id: `scan-${Date.now()}`,
-          pageNumber: Number(body.pageNumber || 1),
-          capturedAt: new Date().toISOString(),
-          source,
-          previewDataUrl: imageBase64,
+        page = {
+          ...page,
           warpedDataUrl: data.warped_image_base64
             ? `data:image/png;base64,${data.warped_image_base64}`
             : imageBase64,
@@ -172,28 +239,17 @@ export async function POST(req: NextRequest) {
           needsHumanReview: Boolean(data.needs_human_review),
           issues: data.quality_gate?.issues ?? [],
         };
-        return NextResponse.json({ pages: [page] });
       }
     } catch {
-      // Fallback to client-side sharpness metrics if FastAPI is unreachable
+      // Fallback to client sharpness
     }
   }
 
-  const passed = clientSharpness >= 85;
-  const conf = passed ? 0.91 : 0.62;
-  const fallbackPage: ScannedPageRecord = {
-    id: `scan-local-${Date.now()}`,
-    pageNumber: Number(body.pageNumber || 1),
-    capturedAt: new Date().toISOString(),
-    source,
-    previewDataUrl: imageBase64 || "/logo-256.png",
-    warpedDataUrl: imageBase64 || "/logo-256.png",
-    sharpnessScore: Number(clientSharpness.toFixed(1)),
-    confidence: conf,
-    passedQualityGate: passed,
-    needsHumanReview: !passed || conf < 0.8,
-    issues: passed ? [] : [`low_sharpness(${clientSharpness.toFixed(1)}<85.0)`],
-  };
+  // Run NVIDIA NIM Vision-Language Handwriting OCR directly on the captured sheet!
+  const ocrResult =
+    exam && imageBase64.startsWith("data:image")
+      ? await runNvidiaVisionHandwritingOcr(imageBase64, exam.questions)
+      : null;
 
-  return NextResponse.json({ pages: [fallbackPage] });
+  return NextResponse.json({ pages: [page], ocr: ocrResult });
 }

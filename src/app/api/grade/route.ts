@@ -130,7 +130,7 @@ async function maybeFetchVlmJustification(
           ? "https://api.groq.com/openai/v1"
           : "https://api.openai.com/v1");
       const defaultModel = apiKey.startsWith("nvapi-")
-        ? "meta/llama-3.1-70b-instruct"
+        ? "nvidia/nemotron-3.5-lightning-30b-a3b"
         : apiKey.startsWith("gsk_")
         ? "llama-3.3-70b-versatile"
         : "gpt-4o-mini";

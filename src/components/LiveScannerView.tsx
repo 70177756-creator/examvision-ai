@@ -66,25 +66,66 @@ export function LiveScannerView() {
   const [greenFlashKey, setGreenFlashKey] = useState<number>(0);
 
   const [scannedPages, setScannedPages] = useState<ScannedPageRecord[]>([]);
-  const [studentName, setStudentName] = useState(" Omar Raza");
+  const [studentName, setStudentName] = useState("Omar Raza");
   const [rollNumber, setRollNumber] = useState("BISE-LHR-2049");
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
+  const [answerOcrConf, setAnswerOcrConf] = useState<Record<string, number>>({});
+  const [ocrStatusBadge, setOcrStatusBadge] = useState<string | null>(null);
   const [isGrading, setIsGrading] = useState(false);
   const [isScanningFile, setIsScanningFile] = useState(false);
 
-  // Pre-populate answer drafts when exam changes so teacher can test instant grading or edit extracted OCR
+  // Start with empty answer boxes so real NVIDIA Vision OCR populates them from scanned handwriting
   useEffect(() => {
     if (!currentExam) return;
-    const defaults: Record<string, string> = {};
+    const emptyMap: Record<string, string> = {};
     for (const q of currentExam.questions) {
-      if (q.type === "MCQ") {
-        defaults[q.id] = q.correctOption || "B";
-      } else {
-        defaults[q.id] = q.referenceAnswer;
-      }
+      emptyMap[q.id] = "";
     }
-    setAnswerDrafts(defaults);
+    setAnswerDrafts(emptyMap);
+    setAnswerOcrConf({});
+    setOcrStatusBadge(null);
   }, [currentExam]);
+
+  const applyVisionOcrOutput = useCallback(
+    (ocr: {
+      usedVisionApi?: boolean;
+      provider?: string;
+      model?: string;
+      answersByQuestionId?: Record<
+        string,
+        { text?: string; selectedOption?: string; ocrConfidence?: number }
+      >;
+      error?: string;
+    } | null) => {
+      if (!ocr) return;
+      if (ocr.usedVisionApi && ocr.answersByQuestionId) {
+        const extracted = ocr.answersByQuestionId;
+        setAnswerDrafts((prev) => {
+          const next = { ...prev };
+          for (const [qId, item] of Object.entries(extracted)) {
+            const val = item.selectedOption && item.selectedOption !== "BLANK"
+              ? item.selectedOption
+              : item.text || "";
+            if (val) next[qId] = val;
+          }
+          return next;
+        });
+        setAnswerOcrConf((prev) => {
+          const next = { ...prev };
+          for (const [qId, item] of Object.entries(extracted)) {
+            if (typeof item.ocrConfidence === "number") {
+              next[qId] = item.ocrConfidence;
+            }
+          }
+          return next;
+        });
+        setOcrStatusBadge(`NVIDIA Vision OCR (${ocr.model})`);
+      } else if (ocr.error) {
+        setOcrStatusBadge(`OCR notice: ${ocr.error}`);
+      }
+    },
+    []
+  );
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -174,10 +215,12 @@ export function LiveScannerView() {
         setGreenFlashKey((k) => k + 1);
 
         const nextPageNum = scannedPages.length + 1;
+        setOcrStatusBadge("Reading handwriting via NVIDIA Vision OCR...");
         const res = await fetch("/api/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            examId: currentExam?.id,
             imageBase64: dataUrl,
             source: mode,
             pageNumber: nextPageNum,
@@ -194,14 +237,19 @@ export function LiveScannerView() {
                 pageNumber: prev.length + i + 1,
               })),
             ]);
-            notify(`Captured Page #${nextPageNum} — flip page to continue scanning!`);
           }
+          applyVisionOcrOutput(data.ocr);
+          notify(
+            data.ocr?.usedVisionApi
+              ? `Captured Page #${nextPageNum} & transcribed handwriting via NVIDIA Vision OCR!`
+              : `Captured Page #${nextPageNum} — flip page to continue scanning!`
+          );
         }
       } finally {
         busyCapturingRef.current = false;
       }
     },
-    [notify, scannedPages.length]
+    [applyVisionOcrOutput, currentExam?.id, notify, scannedPages.length]
   );
 
   // Client-Side Frame-Diff Motion & 2D Laplacian Sharpness Stability Loop (~10 FPS)
@@ -319,10 +367,12 @@ export function LiveScannerView() {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setIsScanningFile(true);
+    setOcrStatusBadge("Reading uploaded sheet via NVIDIA Vision OCR...");
     try {
       for (const file of Array.from(files)) {
         const fd = new FormData();
         fd.append("file", file);
+        if (currentExam?.id) fd.append("examId", currentExam.id);
         const res = await fetch("/api/scan", { method: "POST", body: fd });
         if (res.ok) {
           const data = await res.json();
@@ -336,9 +386,10 @@ export function LiveScannerView() {
             ]);
             setGreenFlashKey((k) => k + 1);
           }
+          applyVisionOcrOutput(data.ocr);
         }
       }
-      notify(`Processed ${files.length} uploaded file(s) via OpenCV page scanner.`);
+      notify(`Processed ${files.length} uploaded file(s) via OpenCV + NVIDIA Vision OCR.`);
     } finally {
       setIsScanningFile(false);
       e.target.value = "";
@@ -347,11 +398,13 @@ export function LiveScannerView() {
 
   const handleLoadSampleBiseSheet = async (blurrySample = false) => {
     setIsScanningFile(true);
+    setOcrStatusBadge("Extracting real exam sheet via NVIDIA Vision OCR...");
     try {
       const res = await fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          examId: currentExam?.id,
           loadSampleBise: true,
           blurrySample,
           pageNumber: scannedPages.length + 1,
@@ -368,12 +421,13 @@ export function LiveScannerView() {
             })),
           ]);
           setGreenFlashKey((k) => k + 1);
-          notify(
-            blurrySample
-              ? "Scanned blurry BISE sheet (<80% confidence -> flagged for Human Review)!"
-              : "Scanned & perspective-warped Pakistani BISE OMR sheet via FastAPI OpenCV!"
-          );
         }
+        applyVisionOcrOutput(data.ocr);
+        notify(
+          data.ocr?.usedVisionApi
+            ? "Scanned real sheet & extracted answers via NVIDIA Vision OCR!"
+            : "Scanned real exam sheet via OpenCV quality gate."
+        );
       }
     } finally {
       setIsScanningFile(false);
@@ -386,14 +440,15 @@ export function LiveScannerView() {
     try {
       const answersPayload: Record<
         string,
-        { text: string; selectedOption?: string }
+        { text: string; selectedOption?: string; ocrConfidence?: number }
       > = {};
       for (const q of currentExam.questions) {
         const val = answerDrafts[q.id] ?? "";
+        const qConf = answerOcrConf[q.id];
         answersPayload[q.id] =
           q.type === "MCQ"
-            ? { text: val, selectedOption: val }
-            : { text: val };
+            ? { text: val, selectedOption: val, ocrConfidence: qConf }
+            : { text: val, ocrConfidence: qConf };
       }
 
       const res = await fetch("/api/grade", {
@@ -729,7 +784,13 @@ export function LiveScannerView() {
           </div>
         </div>
 
-        {/* Extracted / Simulated OCR Responses per Question */}
+        {/* Extracted NVIDIA Vision OCR Responses per Question */}
+        {ocrStatusBadge && (
+          <div className="px-3 py-2 rounded bg-light-secondary-container text-light-primary text-xs font-semibold flex items-center gap-2">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{ocrStatusBadge}</span>
+          </div>
+        )}
         <div className="flex flex-col gap-3 max-h-[380px] overflow-y-auto pr-1">
           {currentExam?.questions.map((q) => (
             <div
@@ -740,19 +801,33 @@ export function LiveScannerView() {
                 <span>
                   Q{q.number} · {q.type}
                 </span>
-                <span className="font-mono text-light-primary">{q.maxMarks} pts</span>
+                <div className="flex items-center gap-2">
+                  {answerOcrConf[q.id] !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                        answerOcrConf[q.id] < 0.8
+                          ? "bg-light-amber-container text-light-on-amber-container"
+                          : "bg-light-emerald-container text-light-on-emerald-container"
+                      }`}
+                    >
+                      OCR {Math.round(answerOcrConf[q.id] * 100)}%
+                    </span>
+                  )}
+                  <span className="font-mono text-light-primary">{q.maxMarks} pts</span>
+                </div>
               </div>
               <p className="text-xs text-light-on-surface-variant line-clamp-2">
                 {q.prompt}
               </p>
               {q.type === "MCQ" ? (
                 <select
-                  value={answerDrafts[q.id] || "B"}
+                  value={answerDrafts[q.id] || ""}
                   onChange={(e) =>
                     setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                   }
                   className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs font-semibold bg-white"
                 >
+                  <option value="">-- Waiting for Vision OCR / Select --</option>
                   <option value="A">Bubbled: A</option>
                   <option value="B">Bubbled: B</option>
                   <option value="C">Bubbled: C</option>
@@ -766,7 +841,7 @@ export function LiveScannerView() {
                   onChange={(e) =>
                     setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                   }
-                  placeholder="Extracted student handwriting / math expression..."
+                  placeholder="Scan a handwritten sheet to auto-extract via NVIDIA Vision OCR..."
                   className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white font-body"
                 />
               )}

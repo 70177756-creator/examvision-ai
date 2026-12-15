@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BarChart3,
   CheckCircle2,
+  Clock,
   Cpu,
   Database,
   FilePlus2,
@@ -53,6 +54,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [liveClock, setLiveClock] = useState<string>("");
+
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      setLiveClock(
+        now.toLocaleString(undefined, {
+          weekday: "short",
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      );
+    };
+    updateClock();
+    const id = setInterval(updateClock, 1000);
+    return () => clearInterval(id);
+  }, []);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("admin@examvision.edu.pk");
   const [password, setPassword] = useState("Admin@2026");
@@ -400,6 +422,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            {liveClock && (
+              <div
+                title="Live Real-Time System Clock"
+                className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-light-surface-container-low border border-light-outline-variant text-xs font-mono font-semibold text-light-on-surface tabular-nums"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <Clock className="w-3.5 h-3.5 text-light-primary" />
+                <span>{liveClock}</span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setAuthModalOpen(true)}

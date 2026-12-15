@@ -37,6 +37,8 @@ ml_pipeline/data/
 ml_pipeline/models/
 ml_pipeline/export_bundle/
 *.zip
+*.rar
+*.webm
 *.joblib
 *.pt
 *.npz
