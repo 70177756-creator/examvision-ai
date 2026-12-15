@@ -36,6 +36,7 @@ data/
 ml_pipeline/data/
 ml_pipeline/models/
 ml_pipeline/hf_space_bundle/
+ml_pipeline/kaggle_gpu_job/
 ml_pipeline/export_bundle/
 *.zip
 *.rar

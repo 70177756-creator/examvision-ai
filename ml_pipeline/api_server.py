@@ -77,10 +77,37 @@ app.add_middleware(
 # =============================================================================
 
 _ARTIFACTS: Dict[str, Any] = {}
+_HF_MODELS_SYNCED = False
+HF_MODEL_REPO_ID = os.getenv("HF_MODEL_REPO_ID", "aletheon271/examvision-ai-models").strip()
+
+
+def _ensure_models_from_hf_hub() -> None:
+    """When deployed on Render (where `models/` is gitignored), auto-fetch trained models from HF Hub."""
+    global _HF_MODELS_SYNCED
+    if _HF_MODELS_SYNCED:
+        return
+    _HF_MODELS_SYNCED = True
+    if (MODELS_DIR / "rubric_calibrator.joblib").exists() and (MODELS_DIR / "mcq_classifier.joblib").exists():
+        return
+    if not HF_MODEL_REPO_ID:
+        return
+    try:
+        from huggingface_hub import snapshot_download
+
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        snapshot_download(
+            repo_id=HF_MODEL_REPO_ID,
+            repo_type="model",
+            allow_patterns=["models/*"],
+            local_dir=str(BASE_DIR),
+        )
+    except Exception:
+        pass
 
 
 def get_models() -> Dict[str, Any]:
     """Lazy-load trained ML pipelines, BPE tokenizer, and Sentence-Transformer model."""
+    _ensure_models_from_hf_hub()
     if "mcq_bundle" not in _ARTIFACTS:
         mcq_path = MODELS_DIR / "mcq_classifier.joblib"
         if mcq_path.exists():
