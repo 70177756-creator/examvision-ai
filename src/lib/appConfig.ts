@@ -4,6 +4,35 @@ export type SubscriptionPlanId =
   | "pro_yearly"
   | "organization";
 
+export type PayerMethodId =
+  | "nayapay"
+  | "jazzcash"
+  | "easypaisa"
+  | "sadapay"
+  | "bank_transfer"
+  | "card_gpay";
+
+export interface ReceivingWalletAccount {
+  id: string;
+  provider: string; // e.g. 'NayaPay' | 'JazzCash' | 'EasyPaisa' | 'SadaPay' | 'Bank Account' | 'Card / GPay'
+  accountName: string;
+  accountNumber: string;
+  ibanOrNote?: string;
+  checkoutUrl?: string; // Optional Stripe/LemonSqueezy/PayFast URL for Card & GPay
+  dailyLimitPkr: number;
+  monthlyLimitPkr: number;
+  priority: number;
+  enabled: boolean;
+}
+
+export interface ReceivingWalletWithUsage extends ReceivingWalletAccount {
+  receivedTodayPkr: number;
+  receivedMonthPkr: number;
+  remainingTodayPkr: number;
+  remainingMonthPkr: number;
+  limitReached: boolean;
+}
+
 export interface GlobalAppConfig {
   announcementBanner: string;
   signupsEnabled: boolean;
@@ -26,6 +55,7 @@ export interface GlobalAppConfig {
     usdToPkrRate: number;
     instructions: string;
   };
+  receivingAccounts: ReceivingWalletAccount[];
   checkoutUrls: {
     pro_monthly: string;
     pro_yearly: string;
@@ -66,6 +96,42 @@ export interface GlobalAppConfig {
   };
 }
 
+export const DEFAULT_RECEIVING_ACCOUNTS: ReceivingWalletAccount[] = [
+  {
+    id: "recv-nayapay-1",
+    provider: "NayaPay",
+    accountName: "Muhammad Saim",
+    accountNumber: "03288537102",
+    ibanOrNote: "Accepts NayaPay, Raast & IBFT from all banks/wallets",
+    dailyLimitPkr: 50000,
+    monthlyLimitPkr: 200000,
+    priority: 1,
+    enabled: true,
+  },
+  {
+    id: "recv-jazzcash-2",
+    provider: "JazzCash",
+    accountName: "Muhammad Saim",
+    accountNumber: "03288537102",
+    ibanOrNote: "Auto-failover #2 · Accepts JazzCash, Raast & IBFT",
+    dailyLimitPkr: 50000,
+    monthlyLimitPkr: 200000,
+    priority: 2,
+    enabled: true,
+  },
+  {
+    id: "recv-easypaisa-3",
+    provider: "EasyPaisa",
+    accountName: "Muhammad Saim",
+    accountNumber: "03288537102",
+    ibanOrNote: "Auto-failover #3 · Accepts EasyPaisa, Raast & IBFT",
+    dailyLimitPkr: 50000,
+    monthlyLimitPkr: 200000,
+    priority: 3,
+    enabled: true,
+  },
+];
+
 export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
   announcementBanner: "",
   signupsEnabled: true,
@@ -87,8 +153,9 @@ export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
     accountNumber: "03288537102",
     usdToPkrRate: 278,
     instructions:
-      "Send the exact amount via NayaPay (or Raast / IBFT from any bank, JazzCash, EasyPaisa, or SadaPay to NayaPay), then enter your Transaction ID below.",
+      "Pay from EasyPaisa, JazzCash, NayaPay, SadaPay, any Bank App (Raast/IBFT), or Card/GPay to the active receiving account shown above, then enter your Transaction ID.",
   },
+  receivingAccounts: DEFAULT_RECEIVING_ACCOUNTS,
   checkoutUrls: {
     pro_monthly: "",
     pro_yearly: "",
@@ -149,6 +216,13 @@ export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
   },
 };
 
+export interface UserSubscriptionLifecycle {
+  autoRenew: boolean;
+  subscriptionStatus: "free" | "active" | "canceling_at_period_end" | "canceled";
+  renewsAt: string | null;
+  renewalDueSoon: boolean;
+}
+
 export interface UserQuotaSnapshot {
   plan: SubscriptionPlanId;
   planLabel: string;
@@ -157,6 +231,7 @@ export interface UserQuotaSnapshot {
   limit: number;
   remaining: number;
   periodLabel: string;
+  lifecycle: UserSubscriptionLifecycle;
 }
 
 export function todayUtcString(): string {
@@ -165,6 +240,37 @@ export function todayUtcString(): string {
 
 export function currentMonthUtcString(): string {
   return new Date().toISOString().slice(0, 7);
+}
+
+/**
+ * Smart Automatic Failover Router (Pure Client/Server Helper):
+ * Picks the highest-priority enabled receiving account (`NayaPay` -> `JazzCash` -> `EasyPaisa` -> ...)
+ * that has enough daily AND monthly receiving headroom for `amountPkr`.
+ */
+export function selectActiveReceivingWallet(
+  wallets: ReceivingWalletWithUsage[],
+  amountPkr: number
+): ReceivingWalletWithUsage {
+  const sorted = [...wallets].sort((a, b) => a.priority - b.priority);
+  const enabled = sorted.filter((w) => w.enabled);
+  const pool = enabled.length > 0 ? enabled : sorted;
+
+  const withHeadroom = pool.find(
+    (w) => w.remainingTodayPkr >= amountPkr && w.remainingMonthPkr >= amountPkr
+  );
+  if (withHeadroom) return withHeadroom;
+
+  return (
+    [...pool].sort((a, b) => b.remainingMonthPkr - a.remainingMonthPkr)[0] ||
+    sorted[0] || {
+      ...DEFAULT_RECEIVING_ACCOUNTS[0],
+      receivedTodayPkr: 0,
+      receivedMonthPkr: 0,
+      remainingTodayPkr: DEFAULT_RECEIVING_ACCOUNTS[0].dailyLimitPkr,
+      remainingMonthPkr: DEFAULT_RECEIVING_ACCOUNTS[0].monthlyLimitPkr,
+      limitReached: false,
+    }
+  );
 }
 
 export function buildQuotaSnapshot(
@@ -176,11 +282,58 @@ export function buildQuotaSnapshot(
     monthlyPagesUsed?: number | null;
     monthlyResetMonth?: string | null;
     customPageLimit?: number | null;
+    autoRenew?: boolean | null;
+    subscriptionStatus?: string | null;
+    subscriptionRenewsAt?: Date | string | null;
   },
   config: GlobalAppConfig
 ): UserQuotaSnapshot {
-  const rawPlan = (user.plan || "free") as SubscriptionPlanId;
-  const plan: SubscriptionPlanId = rawPlan in config.plans ? rawPlan : "free";
+  let rawPlan = (user.plan || "free") as SubscriptionPlanId;
+  let plan: SubscriptionPlanId = rawPlan in config.plans ? rawPlan : "free";
+
+  const renewsIso = user.subscriptionRenewsAt
+    ? typeof user.subscriptionRenewsAt === "string"
+      ? user.subscriptionRenewsAt
+      : user.subscriptionRenewsAt.toISOString()
+    : null;
+
+  const nowMs = Date.now();
+  const renewsMs = renewsIso ? new Date(renewsIso).getTime() : null;
+
+  // If canceled subscription has passed its end-of-period date, revert cleanly to Free Starter
+  if (
+    plan !== "free" &&
+    user.subscriptionStatus === "canceling_at_period_end" &&
+    renewsMs &&
+    nowMs > renewsMs
+  ) {
+    plan = "free";
+    rawPlan = "free";
+  }
+
+  const autoRenew =
+    plan === "free" ? false : user.autoRenew === undefined || user.autoRenew === null ? true : Boolean(user.autoRenew);
+
+  const subStatus: UserSubscriptionLifecycle["subscriptionStatus"] =
+    plan === "free"
+      ? "free"
+      : user.subscriptionStatus === "canceling_at_period_end"
+      ? "canceling_at_period_end"
+      : "active";
+
+  const renewalDueSoon = Boolean(
+    plan !== "free" &&
+      autoRenew &&
+      renewsMs &&
+      renewsMs - nowMs <= 5 * 24 * 60 * 60 * 1000
+  );
+
+  const lifecycle: UserSubscriptionLifecycle = {
+    autoRenew,
+    subscriptionStatus: subStatus,
+    renewsAt: plan === "free" ? null : renewsIso,
+    renewalDueSoon,
+  };
 
   const today = todayUtcString();
   const month = currentMonthUtcString();
@@ -197,6 +350,7 @@ export function buildQuotaSnapshot(
       limit: 999999,
       remaining: 999999,
       periodLabel: "unlimited owner access",
+      lifecycle,
     };
   }
 
@@ -213,6 +367,7 @@ export function buildQuotaSnapshot(
       limit,
       remaining: Math.max(0, limit - dailyUsed),
       periodLabel: "today",
+      lifecycle,
     };
   }
 
@@ -230,5 +385,6 @@ export function buildQuotaSnapshot(
     limit,
     remaining: Math.max(0, limit - monthlyUsed),
     periodLabel: "this month",
+    lifecycle,
   };
 }

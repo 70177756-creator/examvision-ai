@@ -17,7 +17,11 @@ import {
 } from "@/lib/auth";
 import { GlobalAppConfig, SubscriptionPlanId } from "@/lib/appConfig";
 import { getInMemoryStore } from "@/lib/inMemoryStore";
-import { getGlobalAppConfig, saveGlobalAppConfig } from "@/lib/quotaAndSettings";
+import {
+  getGlobalAppConfig,
+  getReceivingAccountsWithUsage,
+  saveGlobalAppConfig,
+} from "@/lib/quotaAndSettings";
 import { triggerIncrementalModelTraining } from "@/lib/continualLearning";
 
 async function requireAdminOrCheckZeroAdmins() {
@@ -54,13 +58,18 @@ export async function GET() {
     );
   }
 
-  const [appConfig, conn] = await Promise.all([getGlobalAppConfig(), getDbConnection()]);
+  const [appConfig, receivingWallets, conn] = await Promise.all([
+    getGlobalAppConfig(),
+    getReceivingAccountsWithUsage(),
+    getDbConnection(),
+  ]);
   const { db } = conn;
 
   if (!db) {
     const mem = getInMemoryStore();
     return NextResponse.json({
       appConfig,
+      receivingWallets,
       tables: {
         users: mem.users.map((u) => ({
           id: u.id,
@@ -69,6 +78,9 @@ export async function GET() {
           role: u.role,
           department: u.department,
           plan: u.plan || "free",
+          autoRenew: u.autoRenew ?? false,
+          subscriptionStatus: u.subscriptionStatus || "free",
+          subscriptionRenewsAt: u.subscriptionRenewsAt || null,
           dailyPagesUsed: u.dailyPagesUsed || 0,
           monthlyPagesUsed: u.monthlyPagesUsed || 0,
           customPageLimit: u.customPageLimit ?? null,
@@ -134,6 +146,7 @@ export async function GET() {
 
   return NextResponse.json({
     appConfig,
+    receivingWallets,
     tables: {
       users: userRows.map((u) => ({
         id: u.id,
@@ -142,6 +155,11 @@ export async function GET() {
         role: u.role,
         department: u.department,
         plan: u.plan,
+        autoRenew: u.autoRenew,
+        subscriptionStatus: u.subscriptionStatus,
+        subscriptionRenewsAt: u.subscriptionRenewsAt
+          ? u.subscriptionRenewsAt.toISOString()
+          : null,
         dailyPagesUsed: u.dailyPagesUsed,
         monthlyPagesUsed: u.monthlyPagesUsed,
         customPageLimit: u.customPageLimit,
@@ -193,6 +211,10 @@ export async function GET() {
         amountUsd: r.amountUsd,
         amountPkr: r.amountPkr,
         paymentMethod: r.paymentMethod,
+        receivingAccountId: r.receivingAccountId,
+        receivingProvider: r.receivingProvider,
+        receivingAccountNumber: r.receivingAccountNumber,
+        autoRenewRequested: r.autoRenewRequested,
         transactionId: r.transactionId,
         senderAccount: r.senderAccount,
         receiptUrl: r.receiptUrl,
@@ -270,10 +292,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Owner privileges required." }, { status: 403 });
   }
 
-  // 1. Update Global App Config (Pricing, Limits, NayaPay Receiver, Model Flags, Banners)
+  // 1. Update Global App Config (Pricing, Limits, Receiving Accounts, Model Flags, Banners)
   if (action === "save_app_config") {
     const saved = await saveGlobalAppConfig(body.config as GlobalAppConfig);
-    return NextResponse.json({ ok: true, appConfig: saved });
+    const receivingWallets = await getReceivingAccountsWithUsage();
+    return NextResponse.json({ ok: true, appConfig: saved, receivingWallets });
   }
 
   // 1b. Trigger Continual Model Training on User-Shared Data
@@ -282,14 +305,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result);
   }
 
-  // 2. Direct User Row Edit (role, plan, quota reset, custom limit, name, department)
+  // 2. Direct User Row Edit (role, plan, autoRenew, quota reset, custom limit, name, department)
   if (action === "update_user") {
     const targetId = String(body.id || "");
+    const nextPlan = String(body.plan || "free") as SubscriptionPlanId;
     const patch = {
       name: String(body.name || "").trim(),
       department: String(body.department || "").trim(),
       role: (body.role === "admin" ? "admin" : "teacher") as "admin" | "teacher",
-      plan: String(body.plan || "free") as SubscriptionPlanId,
+      plan: nextPlan,
+      ...(body.autoRenew !== undefined ? { autoRenew: Boolean(body.autoRenew) } : {}),
+      ...(nextPlan === "free"
+        ? { autoRenew: false, subscriptionStatus: "free", subscriptionRenewsAt: null }
+        : body.subscriptionStatus
+        ? { subscriptionStatus: String(body.subscriptionStatus) }
+        : {}),
       customPageLimit:
         body.customPageLimit === "" || body.customPageLimit === null || body.customPageLimit === undefined
           ? null
@@ -369,7 +399,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  // 7. Approve or Reject Subscription Upgrade Request (1-click updates user's plan!)
+  // 7. Approve or Reject Subscription Upgrade Request (1-click updates user's plan + billing cycle!)
   if (action === "handle_subscription_request") {
     const reqId = String(body.id || "");
     const decision = body.decision === "approved" ? "approved" : "rejected";
@@ -381,7 +411,19 @@ export async function POST(req: NextRequest) {
         r.status = decision;
         if (decision === "approved") {
           const u = mem.users.find((x) => x.id === r.userId);
-          if (u) u.plan = r.requestedPlan;
+          if (u) {
+            const isYearly =
+              r.requestedPlan === "pro_yearly" ||
+              (r.notes || "").toLowerCase().includes("yearly");
+            const days = isYearly ? 365 : 30;
+            const baseMs = u.subscriptionRenewsAt
+              ? Math.max(Date.now(), new Date(u.subscriptionRenewsAt).getTime())
+              : Date.now();
+            u.plan = r.requestedPlan;
+            u.subscriptionStatus = "active";
+            u.autoRenew = r.autoRenewRequested ?? true;
+            u.subscriptionRenewsAt = new Date(baseMs + days * 86400000).toISOString();
+          }
         }
       }
     } else {
@@ -396,9 +438,27 @@ export async function POST(req: NextRequest) {
           .set({ status: decision })
           .where(eq(subscriptionRequests.id, reqId));
         if (decision === "approved") {
+          const existingU = await db
+            .select()
+            .from(users)
+            .where(eq(users.id, found[0].userId))
+            .limit(1);
+          const isYearly =
+            found[0].requestedPlan === "pro_yearly" ||
+            (found[0].notes || "").toLowerCase().includes("yearly");
+          const days = isYearly ? 365 : 30;
+          const baseMs = existingU[0]?.subscriptionRenewsAt
+            ? Math.max(Date.now(), existingU[0].subscriptionRenewsAt.getTime())
+            : Date.now();
+          const renewsAt = new Date(baseMs + days * 86400000);
           await db
             .update(users)
-            .set({ plan: found[0].requestedPlan })
+            .set({
+              plan: found[0].requestedPlan,
+              subscriptionStatus: "active",
+              autoRenew: found[0].autoRenewRequested ?? true,
+              subscriptionRenewsAt: renewsAt,
+            })
             .where(eq(users.id, found[0].userId));
         }
       }

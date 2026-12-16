@@ -42,6 +42,9 @@ export const users = pgTable("users", {
   monthlyPagesUsed: integer("monthly_pages_used").notNull().default(0),
   monthlyResetMonth: text("monthly_reset_month").notNull().default(""),
   customPageLimit: integer("custom_page_limit"),
+  autoRenew: boolean("auto_renew").notNull().default(true),
+  subscriptionStatus: text("subscription_status").notNull().default("free"),
+  subscriptionRenewsAt: timestamp("subscription_renews_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -124,6 +127,10 @@ export const subscriptionRequests = pgTable("subscription_requests", {
   amountUsd: doublePrecision("amount_usd").notNull().default(0),
   amountPkr: doublePrecision("amount_pkr").notNull().default(0),
   paymentMethod: text("payment_method").notNull().default("NayaPay"),
+  receivingAccountId: text("receiving_account_id").notNull().default("recv-nayapay-1"),
+  receivingProvider: text("receiving_provider").notNull().default("NayaPay"),
+  receivingAccountNumber: text("receiving_account_number").notNull().default("03288537102"),
+  autoRenewRequested: boolean("auto_renew_requested").notNull().default(true),
   transactionId: text("transaction_id").notNull().default(""),
   senderAccount: text("sender_account").notNull().default(""),
   receiptUrl: text("receipt_url").notNull().default(""),

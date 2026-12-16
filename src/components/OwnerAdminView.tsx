@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   BrainCircuit,
   Check,
   Database,
@@ -11,6 +13,7 @@ import {
   ExternalLink,
   KeyRound,
   Loader2,
+  Plus,
   RefreshCw,
   Save,
   Search,
@@ -25,7 +28,11 @@ import {
 import { useExamVision } from "@/context/ExamVisionContext";
 import {
   DEFAULT_APP_CONFIG,
+  DEFAULT_RECEIVING_ACCOUNTS,
   GlobalAppConfig,
+  ReceivingWalletAccount,
+  ReceivingWalletWithUsage,
+  selectActiveReceivingWallet,
   SubscriptionPlanId,
 } from "@/lib/appConfig";
 import {
@@ -46,6 +53,7 @@ type DbTableName =
 
 interface AdminPayload {
   appConfig: GlobalAppConfig;
+  receivingWallets?: ReceivingWalletWithUsage[];
   tables: {
     users: {
       id: string;
@@ -54,6 +62,9 @@ interface AdminPayload {
       role: string;
       department: string;
       plan: string;
+      autoRenew?: boolean;
+      subscriptionStatus?: string;
+      subscriptionRenewsAt?: string | null;
       dailyPagesUsed: number;
       monthlyPagesUsed: number;
       customPageLimit: number | null;
@@ -105,6 +116,10 @@ interface AdminPayload {
       amountUsd: number;
       amountPkr: number;
       paymentMethod: string;
+      receivingAccountId?: string;
+      receivingProvider?: string;
+      receivingAccountNumber?: string;
+      autoRenewRequested?: boolean;
       transactionId: string;
       senderAccount: string;
       receiptUrl: string;
@@ -135,7 +150,7 @@ const TABLE_LABELS: Record<DbTableName, string> = {
   questions: "Questions",
   submissions: "Submissions",
   gradedAnswers: "Graded Answers",
-  subscriptionRequests: "NayaPay Payments",
+  subscriptionRequests: "Wallet & Card Payments",
   trainingSamples: "Training Samples",
 };
 
@@ -180,7 +195,14 @@ export function OwnerAdminView() {
       if (res.ok) {
         setNeedsClaim(false);
         setAdminData(data);
-        setConfigDraft(data.appConfig || DEFAULT_APP_CONFIG);
+        const cfg: GlobalAppConfig = data.appConfig || DEFAULT_APP_CONFIG;
+        setConfigDraft({
+          ...cfg,
+          receivingAccounts:
+            Array.isArray(cfg.receivingAccounts) && cfg.receivingAccounts.length > 0
+              ? cfg.receivingAccounts
+              : DEFAULT_RECEIVING_ACCOUNTS,
+        });
       }
     } finally {
       setLoading(false);
@@ -269,14 +291,37 @@ export function OwnerAdminView() {
 
   const handleSaveAppConfig = async (
     nextCfg: GlobalAppConfig = configDraft,
-    customMsg = "Live app settings & NayaPay details saved!"
+    customMsg = "Live app settings & receiving accounts saved!"
   ) => {
+    const normalizedAccounts = (
+      nextCfg.receivingAccounts?.length
+        ? nextCfg.receivingAccounts
+        : DEFAULT_RECEIVING_ACCOUNTS
+    ).map((acc, idx) => ({
+      ...acc,
+      priority: idx + 1,
+      dailyLimitPkr: Math.max(1000, Number(acc.dailyLimitPkr || 50000)),
+      monthlyLimitPkr: Math.max(1000, Number(acc.monthlyLimitPkr || 200000)),
+    }));
+    const firstEnabled =
+      normalizedAccounts.find((a) => a.enabled) || normalizedAccounts[0];
+    const syncedCfg: GlobalAppConfig = {
+      ...nextCfg,
+      receivingAccounts: normalizedAccounts,
+      paymentReceiver: {
+        ...nextCfg.paymentReceiver,
+        provider: firstEnabled.provider,
+        accountName: firstEnabled.accountName,
+        accountNumber: firstEnabled.accountNumber,
+      },
+    };
+
     setBusyAction(true);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save_app_config", config: nextCfg }),
+        body: JSON.stringify({ action: "save_app_config", config: syncedCfg }),
       });
       if (res.ok) {
         notify(customMsg);
@@ -285,6 +330,74 @@ export function OwnerAdminView() {
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const updateDraftWallet = (
+    id: string,
+    patch: Partial<ReceivingWalletAccount>
+  ) => {
+    setConfigDraft((prev) => ({
+      ...prev,
+      receivingAccounts: (prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).map(
+        (acc) => (acc.id === id ? { ...acc, ...patch } : acc)
+      ),
+    }));
+  };
+
+  const moveDraftWallet = (index: number, direction: -1 | 1) => {
+    setConfigDraft((prev) => {
+      const list = [...(prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
+      const targetIdx = index + direction;
+      if (targetIdx < 0 || targetIdx >= list.length) return prev;
+      const tmp = list[index];
+      list[index] = list[targetIdx];
+      list[targetIdx] = tmp;
+      return {
+        ...prev,
+        receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
+      };
+    });
+  };
+
+  const addDraftWallet = () => {
+    setConfigDraft((prev) => {
+      const list = [...(prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
+      const nextNum = list.length + 1;
+      return {
+        ...prev,
+        receivingAccounts: [
+          ...list,
+          {
+            id: `recv-custom-${Date.now().toString(36)}`,
+            provider: "SadaPay",
+            accountName: prev.paymentReceiver.accountName || "Muhammad Saim",
+            accountNumber: prev.paymentReceiver.accountNumber || "03288537102",
+            ibanOrNote: `Auto-failover #${nextNum} · Raast / IBFT / Wallet`,
+            checkoutUrl: "",
+            dailyLimitPkr: 50000,
+            monthlyLimitPkr: 200000,
+            priority: nextNum,
+            enabled: true,
+          },
+        ],
+      };
+    });
+  };
+
+  const removeDraftWallet = (id: string) => {
+    setConfigDraft((prev) => {
+      const list = (prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).filter(
+        (a) => a.id !== id
+      );
+      if (list.length === 0) {
+        notify("Keep at least one receiving account configured.");
+        return prev;
+      }
+      return {
+        ...prev,
+        receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
+      };
+    });
   };
 
   const handleSubscriptionDecision = async (
@@ -399,6 +512,44 @@ export function OwnerAdminView() {
     0
   );
 
+  const liveWalletsWithUsage: ReceivingWalletWithUsage[] = useMemo(() => {
+    const usageMap = new Map(
+      (adminData?.receivingWallets || []).map((w) => [w.id, w])
+    );
+    const list =
+      configDraft.receivingAccounts?.length > 0
+        ? configDraft.receivingAccounts
+        : DEFAULT_RECEIVING_ACCOUNTS;
+    return list.map((acc, idx) => {
+      const u = usageMap.get(acc.id);
+      const todayUsed = u?.receivedTodayPkr ?? 0;
+      const monthUsed = u?.receivedMonthPkr ?? 0;
+      const dLim = Math.max(1, Number(acc.dailyLimitPkr || 50000));
+      const mLim = Math.max(1, Number(acc.monthlyLimitPkr || 200000));
+      return {
+        ...acc,
+        priority: idx + 1,
+        receivedTodayPkr: todayUsed,
+        receivedMonthPkr: monthUsed,
+        remainingTodayPkr: Math.max(0, dLim - todayUsed),
+        remainingMonthPkr: Math.max(0, mLim - monthUsed),
+        limitReached: todayUsed >= dLim || monthUsed >= mLim,
+      };
+    });
+  }, [adminData?.receivingWallets, configDraft.receivingAccounts]);
+
+  const currentActiveWallet = useMemo(() => {
+    const samplePkr = Math.round(
+      (configDraft.plans.pro_monthly.priceUsd || 10) *
+        (configDraft.paymentReceiver.usdToPkrRate || 278)
+    );
+    return selectActiveReceivingWallet(liveWalletsWithUsage, samplePkr);
+  }, [
+    liveWalletsWithUsage,
+    configDraft.plans.pro_monthly.priceUsd,
+    configDraft.paymentReceiver.usdToPkrRate,
+  ]);
+
   const filteredTableRows = useMemo(() => {
     if (!tables) return [];
     const list = tables[selectedTable] as Record<string, unknown>[];
@@ -494,15 +645,15 @@ export function OwnerAdminView() {
           className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>NayaPay Collected</span>
+            <span>Payments Collected</span>
             <Wallet className="w-4 h-4 text-light-emerald" />
           </div>
           <p className="font-headline text-2xl font-bold tabular-nums">
             Rs. {Number(animPkr).toLocaleString()}
           </p>
           <span className="text-[11px] text-light-on-surface-variant truncate">
-            ${approvedRevenueUsd.toFixed(0)} → {configDraft.paymentReceiver.accountName} (
-            {configDraft.paymentReceiver.accountNumber})
+            ${approvedRevenueUsd.toFixed(0)} · Active: {currentActiveWallet.provider} (
+            {currentActiveWallet.accountNumber})
           </span>
         </article>
 
@@ -558,7 +709,7 @@ export function OwnerAdminView() {
             }`}
           >
             <Wallet className="w-4 h-4" />
-            <span>NayaPay Approvals &amp; Cost Ledger</span>
+            <span>Receiving Wallets &amp; Approvals</span>
             {pendingReqCount > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-bold">
                 {pendingReqCount}
@@ -602,7 +753,7 @@ export function OwnerAdminView() {
             }`}
           >
             <Settings className="w-4 h-4" />
-            <span>Live App &amp; NayaPay Settings</span>
+            <span>Live App &amp; Pricing Settings</span>
           </button>
         </div>
 
@@ -616,7 +767,7 @@ export function OwnerAdminView() {
         </button>
       </div>
 
-      {/* TAB 1: NayaPay Payment Approvals & Self-Trained Model / Storage Cost Ledger */}
+      {/* TAB 1: Receiving Wallets Auto-Failover, Payment Approvals & Cost Ledger */}
       {activeTab === "requests" && tables && (
         <div className="flex flex-col gap-5">
           {/* Revenue & Infrastructure Usage Ledger */}
@@ -626,17 +777,17 @@ export function OwnerAdminView() {
           >
             <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
               <span className="text-[11px] uppercase tracking-wider text-emerald-400 font-bold">
-                1. Receiving Account (100% Direct)
+                1. Active Receiving Wallet (Auto-Failover)
               </span>
               <p className="text-base font-bold text-white">
-                {configDraft.paymentReceiver.provider} ·{" "}
-                {configDraft.paymentReceiver.accountName}
+                {currentActiveWallet.provider} · {currentActiveWallet.accountName}
               </p>
               <p className="text-sm font-mono text-sky-300 font-bold">
-                {configDraft.paymentReceiver.accountNumber}
+                {currentActiveWallet.accountNumber}
               </p>
               <span className="text-[11px] text-sidebar-muted">
-                All Pro &amp; School payments arrive directly in your NayaPay wallet.
+                {liveWalletsWithUsage.filter((w) => w.enabled).length} wallets linked —
+                auto-shifts NayaPay → JazzCash → EasyPaisa when limits hit.
               </span>
             </div>
 
@@ -667,18 +818,296 @@ export function OwnerAdminView() {
             </div>
           </section>
 
-          {/* NayaPay Payment Verification Queue */}
+          {/* Smart Multi-Wallet Receiving Pool & Daily/Monthly Limit Failover Manager */}
+          <section
+            data-vintra-rise
+            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-light-outline-variant pb-4">
+              <div className="flex flex-col gap-1 max-w-2xl">
+                <h3 className="font-headline text-base font-bold text-light-on-surface">
+                  Your Receiving Accounts &amp; Automatic Limit Failover
+                </h3>
+                <p className="text-xs text-light-on-surface-variant">
+                  Buyers can pay from{" "}
+                  <strong>
+                    EasyPaisa, JazzCash, NayaPay, SadaPay, Bank Account, Google Pay, or Card
+                  </strong>
+                  . Incoming money routes to Priority #1 first and{" "}
+                  <strong>automatically shifts to the next account</strong> as soon as daily or
+                  monthly PKR receiving limits are reached.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={addDraftWallet}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
+                >
+                  <Plus className="w-4 h-4 text-light-primary" />
+                  <span>Add Receiving Account</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() =>
+                    handleSaveAppConfig(
+                      configDraft,
+                      "Receiving accounts, priorities & daily/monthly limits saved!"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold shadow-xs disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{busyAction ? "Saving..." : "Save Accounts & Limits"}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              {liveWalletsWithUsage.map((w, idx) => {
+                const isCurrentlyRouting = currentActiveWallet.id === w.id && w.enabled;
+                const dayPct = Math.min(
+                  100,
+                  Math.round((w.receivedTodayPkr / Math.max(1, w.dailyLimitPkr)) * 100)
+                );
+                const monthPct = Math.min(
+                  100,
+                  Math.round((w.receivedMonthPkr / Math.max(1, w.monthlyLimitPkr)) * 100)
+                );
+                return (
+                  <div
+                    key={w.id}
+                    className={`p-4 rounded-md border flex flex-col gap-3 ${
+                      isCurrentlyRouting
+                        ? "border-2 border-light-emerald bg-emerald-50/35"
+                        : !w.enabled
+                        ? "border-light-outline-variant bg-slate-50 opacity-75"
+                        : w.limitReached
+                        ? "border-amber-300 bg-amber-50/40"
+                        : "border-light-outline-variant bg-light-surface"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-sidebar text-white font-mono text-[11px] font-bold">
+                          Priority #{idx + 1}
+                        </span>
+                        {isCurrentlyRouting ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-light-emerald text-[11px] font-bold">
+                            ● ACTIVE RECEIVER RIGHT NOW
+                          </span>
+                        ) : !w.enabled ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px] font-bold">
+                            PAUSED
+                          </span>
+                        ) : w.limitReached ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                            ⚠ LIMIT REACHED → AUTO-SHIFTED TO NEXT
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-[11px] font-bold">
+                            ⟳ STANDBY FAILOVER
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-semibold mr-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={w.enabled}
+                            onChange={(e) =>
+                              updateDraftWallet(w.id, { enabled: e.target.checked })
+                            }
+                          />
+                          <span>Enabled</span>
+                        </label>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveDraftWallet(idx, -1)}
+                          title="Move Priority Up"
+                          className="p-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low disabled:opacity-40"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === liveWalletsWithUsage.length - 1}
+                          onClick={() => moveDraftWallet(idx, 1)}
+                          title="Move Priority Down"
+                          className="p-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low disabled:opacity-40"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeDraftWallet(w.id)}
+                          title="Remove Account"
+                          className="p-1.5 rounded border border-red-200 bg-white text-light-error hover:bg-red-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Account Editable Fields */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Wallet / Bank Provider
+                        <select
+                          value={w.provider}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, { provider: e.target.value })
+                          }
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-bold"
+                        >
+                          <option value="NayaPay">NayaPay</option>
+                          <option value="JazzCash">JazzCash</option>
+                          <option value="EasyPaisa">EasyPaisa</option>
+                          <option value="SadaPay">SadaPay</option>
+                          <option value="Bank Account">Bank Account (IBAN/Raast)</option>
+                          <option value="Card / GPay">Card / Google Pay</option>
+                        </select>
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Account Title
+                        <input
+                          type="text"
+                          value={w.accountName}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, { accountName: e.target.value })
+                          }
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-semibold"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Number / IBAN
+                        <input
+                          type="text"
+                          value={w.accountNumber}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, { accountNumber: e.target.value })
+                          }
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono font-bold"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Daily Limit (PKR)
+                        <input
+                          type="number"
+                          min={1000}
+                          step={1000}
+                          value={w.dailyLimitPkr}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, {
+                              dailyLimitPkr: Number(e.target.value) || 50000,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Monthly Limit (PKR)
+                        <input
+                          type="number"
+                          min={1000}
+                          step={5000}
+                          value={w.monthlyLimitPkr}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, {
+                              monthlyLimitPkr: Number(e.target.value) || 200000,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
+                        Card/GPay Link (optional)
+                        <input
+                          type="text"
+                          value={w.checkoutUrl || ""}
+                          onChange={(e) =>
+                            updateDraftWallet(w.id, { checkoutUrl: e.target.value.trim() })
+                          }
+                          placeholder="https://buy.stripe..."
+                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
+                        />
+                      </label>
+                    </div>
+
+                    {/* Live Daily & Monthly Usage Meters */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-light-on-surface-variant font-medium">
+                            Today Received
+                          </span>
+                          <span className="font-mono font-bold">
+                            Rs. {w.receivedTodayPkr.toLocaleString()} /{" "}
+                            {w.dailyLimitPkr.toLocaleString()} PKR
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              dayPct >= 100
+                                ? "bg-amber-500"
+                                : "bg-light-emerald"
+                            }`}
+                            style={{ width: `${Math.max(2, dayPct)}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-light-on-surface-variant font-medium">
+                            This Month Received
+                          </span>
+                          <span className="font-mono font-bold">
+                            Rs. {w.receivedMonthPkr.toLocaleString()} /{" "}
+                            {w.monthlyLimitPkr.toLocaleString()} PKR
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              monthPct >= 100
+                                ? "bg-amber-500"
+                                : "bg-light-primary"
+                            }`}
+                            style={{ width: `${Math.max(2, monthPct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Payment Verification Queue */}
           <section
             data-vintra-rise
             className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
           >
             <h3 className="font-headline text-base font-bold">
-              Incoming NayaPay Subscription Payments ({tables.subscriptionRequests.length})
+              Incoming Subscription Payments ({tables.subscriptionRequests.length})
             </h3>
             {tables.subscriptionRequests.length === 0 ? (
               <p className="text-sm text-light-on-surface-variant py-6 text-center">
-                No NayaPay subscription payments submitted yet. When a teacher buys Pro,
-                their Transaction ID and receipt will appear here for 1-click approval.
+                No subscription payments submitted yet. When a user pays via EasyPaisa,
+                JazzCash, NayaPay, SadaPay, Bank, or Card/GPay, their Transaction ID and
+                routed receiving wallet appear here for 1-click approval.
               </p>
             ) : (
               <div className="flex flex-col gap-3">
@@ -701,14 +1130,24 @@ export function OwnerAdminView() {
                             Rs. {req.amountPkr.toLocaleString()} (${req.amountUsd})
                           </span>
                         )}
+                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
+                          Auto-Renew: {req.autoRenewRequested === false ? "OFF" : "ON"}
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-4 text-xs text-light-on-surface-variant">
                         <span>
-                          <strong>{req.paymentMethod || "NayaPay"} TID:</strong>{" "}
+                          <strong>Paid From ({req.paymentMethod || "Wallet"}):</strong>{" "}
                           <code className="px-1.5 py-0.5 rounded bg-white border border-light-outline-variant font-bold text-light-on-surface">
                             {req.transactionId || "—"}
                           </code>
+                        </span>
+                        <span>
+                          <strong>Received In:</strong>{" "}
+                          <span className="font-semibold text-light-emerald">
+                            {req.receivingProvider || "NayaPay"} (
+                            {req.receivingAccountNumber || "03288537102"})
+                          </span>
                         </span>
                         {req.senderAccount && (
                           <span>
@@ -1138,64 +1577,32 @@ export function OwnerAdminView() {
             </button>
           </div>
 
-          {/* NayaPay Direct Payment Account Settings */}
-          <div className="p-4 rounded-md border border-emerald-200 bg-emerald-50/40 grid grid-cols-1 md:grid-cols-4 gap-4">
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">Payment Wallet / Bank</label>
-              <input
-                type="text"
-                value={configDraft.paymentReceiver.provider}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    paymentReceiver: {
-                      ...prev.paymentReceiver,
-                      provider: e.target.value,
-                    },
-                  }))
-                }
-                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-semibold"
-              />
+          {/* Exchange Rate & Multi-Wallet Pool Shortcut */}
+          <div className="p-4 rounded-md border border-emerald-200 bg-emerald-50/40 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-bold text-light-on-surface">
+                Active Receiving Pool: {liveWalletsWithUsage.map((w) => w.provider).join(" → ")}
+              </span>
+              <span className="text-[11px] text-light-on-surface-variant">
+                Currently routing incoming payments to{" "}
+                <strong>
+                  {currentActiveWallet.provider} ({currentActiveWallet.accountNumber} ·{" "}
+                  {currentActiveWallet.accountName})
+                </strong>
+                . Add or reorder wallets anytime under{" "}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("requests")}
+                  className="text-light-primary font-bold underline"
+                >
+                  Receiving Wallets &amp; Approvals
+                </button>
+                .
+              </span>
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">Account Title / Owner Name</label>
-              <input
-                type="text"
-                value={configDraft.paymentReceiver.accountName}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    paymentReceiver: {
-                      ...prev.paymentReceiver,
-                      accountName: e.target.value,
-                    },
-                  }))
-                }
-                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-semibold"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">Account / Wallet Number</label>
-              <input
-                type="text"
-                value={configDraft.paymentReceiver.accountNumber}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    paymentReceiver: {
-                      ...prev.paymentReceiver,
-                      accountNumber: e.target.value,
-                    },
-                  }))
-                }
-                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-mono font-bold"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">USD → PKR Exchange Rate</label>
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold">USD → PKR Exchange Rate:</label>
               <input
                 type="number"
                 min={1}
@@ -1209,7 +1616,7 @@ export function OwnerAdminView() {
                     },
                   }))
                 }
-                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-mono"
+                className="w-24 px-3 py-1.5 rounded border border-light-outline-variant text-sm bg-white font-mono font-bold"
               />
             </div>
           </div>
@@ -1621,6 +2028,23 @@ export function OwnerAdminView() {
                       placeholder="Default plan quota"
                       className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
                     />
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold pt-1">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingRow.data.autoRenew)}
+                      onChange={(e) =>
+                        setEditingRow((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                data: { ...prev.data, autoRenew: e.target.checked },
+                              }
+                            : null
+                        )
+                      }
+                    />
+                    <span>Auto-Renewal Enabled for Paid Subscription</span>
                   </label>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold pt-1">
                     <input

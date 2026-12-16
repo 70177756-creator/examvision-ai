@@ -4,7 +4,9 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { Exam, NavSection, StudentSubmission } from "@/types/exam";
 import {
   DEFAULT_APP_CONFIG,
+  DEFAULT_RECEIVING_ACCOUNTS,
   GlobalAppConfig,
+  ReceivingWalletWithUsage,
   SubscriptionPlanId,
   UserQuotaSnapshot,
 } from "@/lib/appConfig";
@@ -26,6 +28,7 @@ interface ExamVisionContextValue {
   quota: UserQuotaSnapshot | null;
   setQuota: React.Dispatch<React.SetStateAction<UserQuotaSnapshot | null>>;
   appConfig: GlobalAppConfig;
+  receivingWallets: ReceivingWalletWithUsage[];
   loading: boolean;
   selectedReviewId: string | null;
   setSelectedReviewId: (id: string | null) => void;
@@ -41,12 +44,18 @@ interface ExamVisionContextValue {
     amountUsd?: number;
     amountPkr?: number;
     paymentMethod?: string;
+    receivingAccountId?: string;
+    receivingProvider?: string;
+    receivingAccountNumber?: string;
+    autoRenewRequested?: boolean;
     transactionId?: string;
     senderAccount?: string;
     receiptUrl?: string;
     organizationName?: string;
     notes?: string;
   }) => Promise<boolean>;
+  toggleAutoRenew: (autoRenew: boolean) => Promise<void>;
+  cancelSubscription: (immediate: boolean) => Promise<void>;
   loginOrRegister: (payload: {
     action: "login" | "register" | "login_otp" | "google_id_token" | "google_email_verify";
     email?: string;
@@ -81,6 +90,16 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [quota, setQuota] = useState<UserQuotaSnapshot | null>(null);
   const [appConfig, setAppConfig] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
+  const [receivingWallets, setReceivingWallets] = useState<ReceivingWalletWithUsage[]>(
+    DEFAULT_RECEIVING_ACCOUNTS.map((a) => ({
+      ...a,
+      receivedTodayPkr: 0,
+      receivedMonthPkr: 0,
+      remainingTodayPkr: a.dailyLimitPkr,
+      remainingMonthPkr: a.monthlyLimitPkr,
+      limitReached: false,
+    }))
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [selectedScannerExamId, setSelectedScannerExamId] = useState<string>("");
@@ -104,6 +123,9 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setSubmissions(data.submissions || []);
         setQuota(data.quota || null);
         if (data.appConfig) setAppConfig(data.appConfig);
+        if (Array.isArray(data.receivingWallets)) {
+          setReceivingWallets(data.receivingWallets);
+        }
         if (data.exams?.length) {
           setSelectedScannerExamId((curr) =>
             curr && data.exams.some((e: Exam) => e.id === curr) ? curr : data.exams[0].id
@@ -217,6 +239,10 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       amountUsd?: number;
       amountPkr?: number;
       paymentMethod?: string;
+      receivingAccountId?: string;
+      receivingProvider?: string;
+      receivingAccountNumber?: string;
+      autoRenewRequested?: boolean;
       transactionId?: string;
       senderAccount?: string;
       receiptUrl?: string;
@@ -232,13 +258,58 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         }),
       });
       if (res.ok) {
+        await refreshState();
         notify(
-          "NayaPay payment details submitted! Your subscription will activate right after verification."
+          "Payment details submitted! Your subscription will activate right after verification."
         );
         return true;
       }
       notify("Could not submit payment details. Please try again.");
       return false;
+    },
+    [notify, refreshState]
+  );
+
+  const toggleAutoRenew = useCallback(
+    async (autoRenew: boolean) => {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_auto_renew", autoRenew }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.quota) setQuota(data.quota);
+        notify(
+          autoRenew
+            ? "Auto-renewal enabled for your subscription."
+            : "Auto-renewal turned off. Your plan stays active until the end of your billing cycle."
+        );
+      } else {
+        notify("Could not update auto-renewal preference.");
+      }
+    },
+    [notify]
+  );
+
+  const cancelSubscription = useCallback(
+    async (immediate: boolean) => {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel_subscription", immediate }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.quota) setQuota(data.quota);
+        notify(
+          immediate
+            ? "Subscription canceled and switched to Free Starter (10 pages/day)."
+            : "Subscription scheduled to cancel at period end. You keep full Pro access until then."
+        );
+      } else {
+        notify("Could not cancel subscription. Please try again.");
+      }
     },
     [notify]
   );
@@ -311,6 +382,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         quota,
         setQuota,
         appConfig,
+        receivingWallets,
         loading,
         selectedReviewId,
         setSelectedReviewId,
@@ -322,6 +394,8 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         updateSubmission,
         addSubmissionLocal,
         requestPlanUpgrade,
+        toggleAutoRenew,
+        cancelSubscription,
         loginOrRegister,
         logout,
         guideOpen,

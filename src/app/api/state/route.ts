@@ -8,20 +8,24 @@ import {
   updateSubmissionInDb,
   upsertExamInDb,
 } from "@/lib/dbQueries";
-import { recordSubmissionTrainingSamples } from "@/lib/continualLearning";
-import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import {
+  cancelUserSubscription,
   createSubscriptionUpgradeRequest,
   getGlobalAppConfig,
+  getReceivingAccountsWithUsage,
   getUserQuotaSnapshot,
+  updateUserAutoRenewSetting,
 } from "@/lib/quotaAndSettings";
+import { recordSubmissionTrainingSamples } from "@/lib/continualLearning";
+import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { SubscriptionPlanId } from "@/lib/appConfig";
 import { Exam, StudentSubmission } from "@/types/exam";
 
 export async function GET() {
-  const [currentUser, appConfig] = await Promise.all([
+  const [currentUser, appConfig, receivingWallets] = await Promise.all([
     getCurrentSessionUser(),
     getGlobalAppConfig(),
+    getReceivingAccountsWithUsage(),
   ]);
   if (!currentUser) {
     return NextResponse.json({
@@ -30,6 +34,7 @@ export async function GET() {
       submissions: [],
       quota: null,
       appConfig,
+      receivingWallets,
     });
   }
 
@@ -45,6 +50,7 @@ export async function GET() {
     submissions,
     quota,
     appConfig,
+    receivingWallets,
   });
 }
 
@@ -69,6 +75,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  if (body.action === "toggle_auto_renew") {
+    const quota = await updateUserAutoRenewSetting(
+      currentUser.id,
+      Boolean(body.autoRenew)
+    );
+    return NextResponse.json({ ok: true, quota });
+  }
+
+  if (body.action === "cancel_subscription") {
+    const quota = await cancelUserSubscription(
+      currentUser.id,
+      Boolean(body.immediate)
+    );
+    return NextResponse.json({ ok: true, quota });
+  }
+
   if (body.action === "request_plan_upgrade") {
     const requestedPlan = String(body.requestedPlan || "pro_monthly") as SubscriptionPlanId;
     const validPlans: SubscriptionPlanId[] = [
@@ -84,7 +106,7 @@ export async function POST(req: NextRequest) {
     if (receiptUrl.startsWith("data:image")) {
       const uploaded = await uploadScanToVercelBlob(
         receiptUrl,
-        `nayapay-receipt-${currentUser.id}`,
+        `payment-receipt-${currentUser.id}`,
         "image/jpeg"
       );
       if (uploaded.storedInBlob) {
@@ -99,13 +121,22 @@ export async function POST(req: NextRequest) {
       amountUsd: body.amountUsd ? Number(body.amountUsd) : undefined,
       amountPkr: body.amountPkr ? Number(body.amountPkr) : undefined,
       paymentMethod: body.paymentMethod,
+      receivingAccountId: body.receivingAccountId,
+      receivingProvider: body.receivingProvider,
+      receivingAccountNumber: body.receivingAccountNumber,
+      autoRenewRequested:
+        body.autoRenewRequested === undefined ? true : Boolean(body.autoRenewRequested),
       transactionId: body.transactionId,
       senderAccount: body.senderAccount,
       receiptUrl,
       organizationName: body.organizationName,
       notes: body.notes,
     });
-    return NextResponse.json({ ok: true, requestId: created.id });
+    return NextResponse.json({
+      ok: true,
+      requestId: created.id,
+      routedTo: created.routedTo,
+    });
   }
 
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

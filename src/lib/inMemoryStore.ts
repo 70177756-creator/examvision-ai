@@ -14,6 +14,9 @@ export interface MemoryUserRow {
   monthlyPagesUsed?: number;
   monthlyResetMonth?: string;
   customPageLimit?: number | null;
+  autoRenew?: boolean;
+  subscriptionStatus?: string;
+  subscriptionRenewsAt?: string | null;
 }
 
 export interface MemorySubscriptionRequest {
@@ -25,6 +28,10 @@ export interface MemorySubscriptionRequest {
   amountUsd: number;
   amountPkr: number;
   paymentMethod: string;
+  receivingAccountId: string;
+  receivingProvider: string;
+  receivingAccountNumber: string;
+  autoRenewRequested: boolean;
   transactionId: string;
   senderAccount: string;
   receiptUrl: string;

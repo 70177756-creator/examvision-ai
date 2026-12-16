@@ -5,11 +5,15 @@ import {
   buildQuotaSnapshot,
   currentMonthUtcString,
   DEFAULT_APP_CONFIG,
+  DEFAULT_RECEIVING_ACCOUNTS,
   GlobalAppConfig,
+  ReceivingWalletWithUsage,
+  selectActiveReceivingWallet,
   SubscriptionPlanId,
   todayUtcString,
   UserQuotaSnapshot,
 } from "@/lib/appConfig";
+export { selectActiveReceivingWallet };
 import { getInMemoryStore } from "@/lib/inMemoryStore";
 
 const SETTINGS_KEY = "global_config";
@@ -26,9 +30,16 @@ export async function getGlobalAppConfig(): Promise<GlobalAppConfig> {
       .where(eq(appSettings.key, SETTINGS_KEY))
       .limit(1);
     if (rows[0]?.config) {
+      const savedAccounts =
+        Array.isArray(rows[0].config.receivingAccounts) &&
+        rows[0].config.receivingAccounts.length > 0
+          ? rows[0].config.receivingAccounts
+          : DEFAULT_RECEIVING_ACCOUNTS;
+
       return {
         ...DEFAULT_APP_CONFIG,
         ...rows[0].config,
+        receivingAccounts: savedAccounts,
         lastModelMetrics: {
           ...DEFAULT_APP_CONFIG.lastModelMetrics,
           ...(rows[0].config.lastModelMetrics || {}),
@@ -95,10 +106,78 @@ export async function saveGlobalAppConfig(nextConfig: GlobalAppConfig): Promise<
 }
 
 /**
- * Determines whether a newly registering user should automatically receive Owner (`admin`) role:
- * - If they are the very first user registered in the database, OR
- * - Their email matches OWNER_EMAIL / ADMIN_EMAIL / GITHUB_EMAIL configured in environment variables.
+ * Computes real-time daily and monthly received PKR per receiving account
+ * (`NayaPay`, `JazzCash`, `EasyPaisa`, or any account added by Owner) from pending + approved payments.
  */
+export async function getReceivingAccountsWithUsage(): Promise<ReceivingWalletWithUsage[]> {
+  const [config, conn] = await Promise.all([getGlobalAppConfig(), getDbConnection()]);
+  const { db } = conn;
+  const today = todayUtcString();
+  const month = currentMonthUtcString();
+
+  const accounts = [...(config.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)].sort(
+    (a, b) => a.priority - b.priority
+  );
+
+  const txList: {
+    receivingAccountId: string;
+    receivingProvider: string;
+    amountPkr: number;
+    status: string;
+    dateIso: string;
+  }[] = !db
+    ? getInMemoryStore().subscriptionRequests.map((r) => ({
+        receivingAccountId: r.receivingAccountId || "",
+        receivingProvider: r.receivingProvider || r.paymentMethod || "NayaPay",
+        amountPkr: Number(r.amountPkr || 0),
+        status: r.status,
+        dateIso: r.createdAt,
+      }))
+    : (await db.select().from(subscriptionRequests)).map((r) => ({
+        receivingAccountId: r.receivingAccountId || "",
+        receivingProvider: r.receivingProvider || r.paymentMethod || "NayaPay",
+        amountPkr: Number(r.amountPkr || 0),
+        status: r.status,
+        dateIso: r.createdAt.toISOString(),
+      }));
+
+  return accounts.map((acc) => {
+    let todaySum = 0;
+    let monthSum = 0;
+
+    for (const tx of txList) {
+      if (tx.status === "rejected") continue;
+      const matchesId = tx.receivingAccountId && tx.receivingAccountId === acc.id;
+      const matchesProvider =
+        !tx.receivingAccountId &&
+        tx.receivingProvider.toLowerCase() === acc.provider.toLowerCase();
+      if (!matchesId && !matchesProvider) continue;
+
+      if (tx.dateIso.slice(0, 10) === today) {
+        todaySum += tx.amountPkr;
+      }
+      if (tx.dateIso.slice(0, 7) === month) {
+        monthSum += tx.amountPkr;
+      }
+    }
+
+    const dailyLimit = Math.max(1, Number(acc.dailyLimitPkr || 50000));
+    const monthlyLimit = Math.max(1, Number(acc.monthlyLimitPkr || 200000));
+    const remainingTodayPkr = Math.max(0, dailyLimit - todaySum);
+    const remainingMonthPkr = Math.max(0, monthlyLimit - monthSum);
+    const limitReached = todaySum >= dailyLimit || monthSum >= monthlyLimit;
+
+    return {
+      ...acc,
+      receivedTodayPkr: todaySum,
+      receivedMonthPkr: monthSum,
+      remainingTodayPkr,
+      remainingMonthPkr,
+      limitReached,
+    };
+  });
+}
+
 export async function resolveInitialUserRole(email: string): Promise<"admin" | "teacher"> {
   const cleanEmail = email.trim().toLowerCase();
   const ownerEmails = [
@@ -129,13 +208,106 @@ export async function getUserQuotaSnapshot(userId: string): Promise<UserQuotaSna
     return buildQuotaSnapshot(u || { plan: "free", role: "teacher" }, config);
   }
   const rows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-  return buildQuotaSnapshot(rows[0] || { plan: "free", role: "teacher" }, config);
+  const u = rows[0];
+  if (
+    u &&
+    u.plan !== "free" &&
+    u.subscriptionStatus === "canceling_at_period_end" &&
+    u.subscriptionRenewsAt &&
+    Date.now() > u.subscriptionRenewsAt.getTime()
+  ) {
+    // Auto-revert expired canceled subscription cleanly to Free Starter
+    await db
+      .update(users)
+      .set({
+        plan: "free",
+        autoRenew: false,
+        subscriptionStatus: "free",
+        subscriptionRenewsAt: null,
+      })
+      .where(eq(users.id, userId));
+    return buildQuotaSnapshot({ ...u, plan: "free", subscriptionStatus: "free" }, config);
+  }
+  return buildQuotaSnapshot(u || { plan: "free", role: "teacher" }, config);
 }
 
-/**
- * Checks whether `userId` has at least `pagesToConsume` remaining in their plan quota,
- * and atomically increments their daily & monthly page counters if allowed.
- */
+export async function updateUserAutoRenewSetting(
+  userId: string,
+  autoRenew: boolean
+): Promise<UserQuotaSnapshot> {
+  const { db } = await getDbConnection();
+  if (!db) {
+    const u = getInMemoryStore().users.find((x) => x.id === userId);
+    if (u && u.plan && u.plan !== "free") {
+      u.autoRenew = autoRenew;
+      if (autoRenew && u.subscriptionStatus === "canceling_at_period_end") {
+        u.subscriptionStatus = "active";
+      }
+    }
+    return getUserQuotaSnapshot(userId);
+  }
+
+  const rows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (rows[0] && rows[0].plan !== "free") {
+    const nextStatus =
+      autoRenew && rows[0].subscriptionStatus === "canceling_at_period_end"
+        ? "active"
+        : rows[0].subscriptionStatus;
+    await db
+      .update(users)
+      .set({ autoRenew, subscriptionStatus: nextStatus })
+      .where(eq(users.id, userId));
+  }
+  return getUserQuotaSnapshot(userId);
+}
+
+export async function cancelUserSubscription(
+  userId: string,
+  immediate: boolean
+): Promise<UserQuotaSnapshot> {
+  const { db } = await getDbConnection();
+  if (!db) {
+    const u = getInMemoryStore().users.find((x) => x.id === userId);
+    if (u) {
+      if (immediate || !u.subscriptionRenewsAt) {
+        u.plan = "free";
+        u.autoRenew = false;
+        u.subscriptionStatus = "canceled";
+        u.subscriptionRenewsAt = null;
+      } else {
+        u.autoRenew = false;
+        u.subscriptionStatus = "canceling_at_period_end";
+      }
+    }
+    return getUserQuotaSnapshot(userId);
+  }
+
+  const rows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  const u = rows[0];
+  if (u) {
+    if (immediate || !u.subscriptionRenewsAt) {
+      await db
+        .update(users)
+        .set({
+          plan: "free",
+          autoRenew: false,
+          subscriptionStatus: "canceled",
+          subscriptionRenewsAt: null,
+        })
+        .where(eq(users.id, userId));
+    } else {
+      await db
+        .update(users)
+        .set({
+          autoRenew: false,
+          subscriptionStatus: "canceling_at_period_end",
+        })
+        .where(eq(users.id, userId));
+    }
+  }
+  return getUserQuotaSnapshot(userId);
+}
+
 export async function consumeUserPageQuota(
   userId: string,
   pagesToConsume = 1
@@ -234,14 +406,22 @@ export async function createSubscriptionUpgradeRequest(params: {
   amountUsd?: number;
   amountPkr?: number;
   paymentMethod?: string;
+  receivingAccountId?: string;
+  receivingProvider?: string;
+  receivingAccountNumber?: string;
+  autoRenewRequested?: boolean;
   transactionId?: string;
   senderAccount?: string;
   receiptUrl?: string;
   organizationName?: string;
   notes?: string;
-}): Promise<{ id: string }> {
+}): Promise<{ id: string; routedTo: string }> {
   const id = `subreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const config = await getGlobalAppConfig();
+  const [config, wallets] = await Promise.all([
+    getGlobalAppConfig(),
+    getReceivingAccountsWithUsage(),
+  ]);
+
   const planUsd =
     params.amountUsd ??
     (params.requestedPlan === "pro_monthly"
@@ -254,6 +434,16 @@ export async function createSubscriptionUpgradeRequest(params: {
   const planPkr =
     params.amountPkr ?? Math.round(planUsd * (config.paymentReceiver.usdToPkrRate || 278));
 
+  const targetWallet =
+    wallets.find((w) => w.id === params.receivingAccountId) ||
+    selectActiveReceivingWallet(wallets, planPkr);
+
+  const recvId = targetWallet?.id || "recv-nayapay-1";
+  const recvProvider = targetWallet?.provider || "NayaPay";
+  const recvNumber = targetWallet?.accountNumber || "03288537102";
+  const autoRenewReq =
+    params.autoRenewRequested === undefined ? true : Boolean(params.autoRenewRequested);
+
   const { db } = await getDbConnection();
   if (!db) {
     getInMemoryStore().subscriptionRequests.unshift({
@@ -264,7 +454,11 @@ export async function createSubscriptionUpgradeRequest(params: {
       requestedPlan: params.requestedPlan,
       amountUsd: planUsd,
       amountPkr: planPkr,
-      paymentMethod: (params.paymentMethod || config.paymentReceiver.provider || "NayaPay").trim(),
+      paymentMethod: (params.paymentMethod || recvProvider).trim(),
+      receivingAccountId: recvId,
+      receivingProvider: recvProvider,
+      receivingAccountNumber: recvNumber,
+      autoRenewRequested: autoRenewReq,
       transactionId: (params.transactionId || "").trim(),
       senderAccount: (params.senderAccount || "").trim(),
       receiptUrl: (params.receiptUrl || "").trim(),
@@ -273,7 +467,7 @@ export async function createSubscriptionUpgradeRequest(params: {
       status: "pending",
       createdAt: new Date().toISOString(),
     });
-    return { id };
+    return { id, routedTo: `${recvProvider} (${recvNumber})` };
   }
 
   await db.insert(subscriptionRequests).values({
@@ -284,7 +478,11 @@ export async function createSubscriptionUpgradeRequest(params: {
     requestedPlan: params.requestedPlan,
     amountUsd: planUsd,
     amountPkr: planPkr,
-    paymentMethod: (params.paymentMethod || config.paymentReceiver.provider || "NayaPay").trim(),
+    paymentMethod: (params.paymentMethod || recvProvider).trim(),
+    receivingAccountId: recvId,
+    receivingProvider: recvProvider,
+    receivingAccountNumber: recvNumber,
+    autoRenewRequested: autoRenewReq,
     transactionId: (params.transactionId || "").trim(),
     senderAccount: (params.senderAccount || "").trim(),
     receiptUrl: (params.receiptUrl || "").trim(),
@@ -293,5 +491,5 @@ export async function createSubscriptionUpgradeRequest(params: {
     status: "pending",
     createdAt: new Date(),
   });
-  return { id };
+  return { id, routedTo: `${recvProvider} (${recvNumber})` };
 }
