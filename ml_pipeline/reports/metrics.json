@@ -5,12 +5,12 @@
     "group_column": "student_id",
     "cross_validation_folds": 5,
     "compute_hardware": {
-      "platform": "local_dev",
-      "device": "cpu",
-      "gpu_name": null,
-      "cuda_available": false
+      "platform": "kaggle_free_gpu",
+      "device": "cuda",
+      "gpu_name": "Tesla T4",
+      "cuda_available": true
     },
-    "finetuned_sentence_transformer": null
+    "finetuned_sentence_transformer": "models/finetuned_sentence_transformer"
   },
   "splits": {
     "mcq_classification_split": {
@@ -408,72 +408,73 @@
     "models": {
       "ridge_regression": {
         "cv_5fold": {
-          "mae_mean": 0.57892,
-          "mae_std": 0.01916,
-          "rmse_mean": 0.79985,
-          "rmse_std": 0.0246,
-          "r2_mean": 0.46668
+          "mae_mean": 0.52136,
+          "mae_std": 0.04404,
+          "rmse_mean": 0.73506,
+          "rmse_std": 0.05854,
+          "r2_mean": 0.55713
         },
         "validation_metrics": {
-          "mae": 0.58799,
-          "rmse": 0.79813,
-          "r2": 0.47859
+          "mae": 0.55444,
+          "rmse": 0.75897,
+          "r2": 0.5285
         },
         "test_metrics": {
-          "mae": 0.63423,
-          "rmse": 0.85637,
-          "r2": 0.29574
+          "mae": 0.5708,
+          "rmse": 0.79612,
+          "r2": 0.39136
         }
       },
       "lasso_regression": {
         "cv_5fold": {
-          "mae_mean": 0.5889,
-          "mae_std": 0.0218,
-          "rmse_mean": 0.80776,
-          "rmse_std": 0.02547,
-          "r2_mean": 0.45608
+          "mae_mean": 0.52749,
+          "mae_std": 0.03894,
+          "rmse_mean": 0.7399,
+          "rmse_std": 0.05308,
+          "r2_mean": 0.55125
         },
         "validation_metrics": {
-          "mae": 0.59477,
-          "rmse": 0.80043,
-          "r2": 0.47558
+          "mae": 0.55556,
+          "rmse": 0.75712,
+          "r2": 0.5308
         },
         "test_metrics": {
-          "mae": 0.63859,
-          "rmse": 0.86192,
-          "r2": 0.28658
+          "mae": 0.57082,
+          "rmse": 0.7979,
+          "r2": 0.38862
         }
       },
       "random_forest_regressor": {
         "cv_5fold": {
-          "mae_mean": 0.53383,
-          "mae_std": 0.02065,
-          "rmse_mean": 0.75748,
-          "rmse_std": 0.02406,
-          "r2_mean": 0.52206
+          "mae_mean": 0.48306,
+          "mae_std": 0.03759,
+          "rmse_mean": 0.70928,
+          "rmse_std": 0.06053,
+          "r2_mean": 0.58708
         },
         "validation_metrics": {
-          "mae": 0.5414,
-          "rmse": 0.77343,
-          "r2": 0.51036
+          "mae": 0.52265,
+          "rmse": 0.74968,
+          "r2": 0.53998
         },
         "test_metrics": {
-          "mae": 0.56737,
-          "rmse": 0.80356,
-          "r2": 0.37992
+          "mae": 0.51774,
+          "rmse": 0.76349,
+          "r2": 0.44022
         }
       },
       "pytorch_neural_mlp": {
-        "trained_on_device": "cpu",
+        "trained_on_device": "cuda",
+        "gpu_name": "Tesla T4",
         "validation_metrics": {
-          "mae": 0.5518,
-          "rmse": 0.78324,
-          "r2": 0.49787
+          "mae": 0.54828,
+          "rmse": 0.78001,
+          "r2": 0.502
         },
         "test_metrics": {
-          "mae": 0.57274,
-          "rmse": 0.83683,
-          "r2": 0.3275
+          "mae": 0.52841,
+          "rmse": 0.79316,
+          "r2": 0.39586
         }
       }
     }
