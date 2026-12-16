@@ -5,11 +5,9 @@ import { fetchExamByIdFromDb } from "@/lib/dbQueries";
 import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
 import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
+import { resolveFastApiUrl } from "@/lib/fastApiUrl";
 
-const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
-  .trim()
-  .replace(/^["']|["']$/g, "")
-  .replace(/\/+$/, "");
+const FASTAPI_URL = resolveFastApiUrl();
 
 function findFirstRealSampleSheet(blurrySample: boolean): string | null {
   const candidates = blurrySample

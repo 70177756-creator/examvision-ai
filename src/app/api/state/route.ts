@@ -9,17 +9,13 @@ import {
   upsertExamInDb,
 } from "@/lib/dbQueries";
 import { Exam, StudentSubmission } from "@/types/exam";
+import { resolveFastApiUrl } from "@/lib/fastApiUrl";
 
-const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
-  .trim()
-  .replace(/^["']|["']$/g, "")
-  .replace(/\/+$/, "");
-
-async function checkFastApiHealth(): Promise<{ online: boolean; details?: unknown }> {
+async function checkFastApiHealth(fastApiUrl: string): Promise<{ online: boolean; details?: unknown }> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
-    const res = await fetch(`${FASTAPI_URL}/health`, {
+    const res = await fetch(`${fastApiUrl}/health`, {
       signal: controller.signal,
       cache: "no-store",
     });
@@ -34,17 +30,18 @@ async function checkFastApiHealth(): Promise<{ online: boolean; details?: unknow
 }
 
 export async function GET() {
+  const fastApiUrl = resolveFastApiUrl();
   const conn = await getDbConnection();
   const [exams, submissions, currentUser, health] = await Promise.all([
     fetchAllExamsFromDb(),
     fetchAllSubmissionsFromDb(),
     getCurrentSessionUser(),
-    checkFastApiHealth(),
+    checkFastApiHealth(fastApiUrl),
   ]);
 
   let fastApiHost = "127.0.0.1";
   try {
-    fastApiHost = new URL(FASTAPI_URL).hostname;
+    fastApiHost = new URL(fastApiUrl).hostname;
   } catch {
     // fallback
   }
@@ -59,7 +56,12 @@ export async function GET() {
       hostPreview: conn.hostPreview,
     },
     fastApiOnline: health.online,
-    fastApiConfigured: Boolean(process.env.FASTAPI_URL),
+    fastApiConfigured: Boolean(
+      process.env.FASTAPI_URL ||
+        process.env.NEXT_PUBLIC_FASTAPI_URL ||
+        process.env.FAST_API_URL ||
+        process.env.VERCEL
+    ),
     fastApiHost,
     fastApiDetails: health.details ?? null,
   });

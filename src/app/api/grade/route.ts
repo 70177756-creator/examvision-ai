@@ -16,11 +16,9 @@ import {
   ScannedPageRecord,
   StudentSubmission,
 } from "@/types/exam";
+import { resolveFastApiUrl } from "@/lib/fastApiUrl";
 
-const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
-  .trim()
-  .replace(/^["']|["']$/g, "")
-  .replace(/\/+$/, "");
+const FASTAPI_URL = resolveFastApiUrl();
 const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
 const VLM_MODEL = process.env.VLM_MODEL || "gemini-2.5-flash";
 
