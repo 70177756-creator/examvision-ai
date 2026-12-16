@@ -88,8 +88,15 @@ function MicrosoftIcon() {
 export function AuthScreen() {
   const { loginOrRegister } = useExamVision();
 
-  const [mode, setMode] = useState<"login" | "register" | "email_code">("login");
+  const [tab, setTab] = useState<"login" | "register">("login");
+  const [useEmailCodeLogin, setUseEmailCodeLogin] = useState(false);
   const [otpStepActive, setOtpStepActive] = useState(false);
+
+  const [socialProviders, setSocialProviders] = useState<{
+    google: boolean;
+    microsoft: boolean;
+    github: boolean;
+  }>({ google: false, microsoft: false, github: false });
 
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
@@ -100,12 +107,23 @@ export function AuthScreen() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [socialBusy, setSocialBusy] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
 
-  // Pick up friendly OAuth notices if redirected back from /api/auth/oauth
+  // Detect which social providers are live on this domain
+  useEffect(() => {
+    fetch("/api/auth", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.socialProviders) {
+          setSocialProviders(d.socialProviders);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -119,7 +137,6 @@ export function AuthScreen() {
     }
   }, []);
 
-  // Countdown timer for "Resend code"
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const t = setInterval(() => {
@@ -128,25 +145,27 @@ export function AuthScreen() {
     return () => clearInterval(t);
   }, [resendCooldown]);
 
-  const switchMode = (next: "login" | "register" | "email_code") => {
-    setMode(next);
+  const switchTab = (next: "login" | "register") => {
+    setTab(next);
+    setUseEmailCodeLogin(false);
     setOtpStepActive(false);
     setOtpCode("");
     setError(null);
-    setInfoMsg(null);
+    setSuccessMsg(null);
     setPassword("");
     setConfirm("");
   };
 
   const startSocialLogin = (provider: "google" | "github" | "microsoft") => {
     setError(null);
+    setSuccessMsg(null);
     setSocialBusy(provider);
     window.location.href = `/api/auth/oauth?provider=${provider}`;
   };
 
   const requestVerificationCode = async (purpose: "register" | "login_otp") => {
     setError(null);
-    setInfoMsg(null);
+    setSuccessMsg(null);
 
     if (purpose === "register") {
       if (name.trim().length < 2) {
@@ -179,14 +198,16 @@ export function AuthScreen() {
       const data = await res.json();
       if (!res.ok) {
         if (data.cooldownSeconds) setResendCooldown(Number(data.cooldownSeconds));
-        setError(data.error || "Could not send verification email.");
+        setError(data.error || "Could not send verification code.");
         return;
       }
       setEmail(data.email || email.trim().toLowerCase());
       setOtpStepActive(true);
       setOtpCode("");
       setResendCooldown(30);
-      setInfoMsg(data.message || `We sent a 6-digit verification code to ${email}.`);
+      setSuccessMsg(
+        data.message || `A 6-digit verification code has been sent to ${email}.`
+      );
     } catch {
       setError("Network error. Please check your internet connection.");
     } finally {
@@ -198,8 +219,24 @@ export function AuthScreen() {
     e.preventDefault();
     setError(null);
 
-    // 1. Standard password login
-    if (mode === "login") {
+    // 1. Sign In tab
+    if (tab === "login") {
+      if (useEmailCodeLogin) {
+        if (!otpStepActive) {
+          await requestVerificationCode("login_otp");
+          return;
+        }
+        setBusy(true);
+        const res = await loginOrRegister({
+          action: "login_otp",
+          email,
+          otp: otpCode,
+        });
+        setBusy(false);
+        if (!res.ok) setError(res.error || "Invalid verification code.");
+        return;
+      }
+
       setBusy(true);
       const res = await loginOrRegister({ action: "login", email, password });
       setBusy(false);
@@ -207,29 +244,13 @@ export function AuthScreen() {
       return;
     }
 
-    // 2. Passwordless Email Code Sign-In
-    if (mode === "email_code") {
-      if (!otpStepActive) {
-        await requestVerificationCode("login_otp");
-        return;
-      }
-      setBusy(true);
-      const res = await loginOrRegister({
-        action: "login_otp",
-        email,
-        otp: otpCode,
-      });
-      setBusy(false);
-      if (!res.ok) setError(res.error || "Invalid verification code.");
-      return;
-    }
-
-    // 3. Create Account -> Step 1 sends verification code; Step 2 verifies 6-digit code & creates account
+    // 2. Sign Up tab: Step 1 -> Send 6-digit verification code to check email is real
     if (!otpStepActive) {
       await requestVerificationCode("register");
       return;
     }
 
+    // Step 2 -> Verify 6-digit code -> create verified account -> switch to Sign In so user logs in!
     setBusy(true);
     const res = await loginOrRegister({
       action: "register",
@@ -240,8 +261,33 @@ export function AuthScreen() {
       otp: otpCode,
     });
     setBusy(false);
-    if (!res.ok) setError(res.error || "Invalid verification code.");
+
+    if (!res.ok) {
+      setError(res.error || "Invalid verification code.");
+      return;
+    }
+
+    if (res.verifiedAndRegistered) {
+      const verifiedEmail = res.email || email;
+      setTab("login");
+      setUseEmailCodeLogin(false);
+      setOtpStepActive(false);
+      setOtpCode("");
+      setEmail(verifiedEmail);
+      setPassword("");
+      setConfirm("");
+      setError(null);
+      setSuccessMsg(
+        res.message ||
+          "Email verified! Your account is ready — enter your password below to sign in."
+      );
+    }
   };
+
+  const anySocialEnabled =
+    socialProviders.google || socialProviders.microsoft || socialProviders.github;
+  const secondarySocialCount =
+    (socialProviders.microsoft ? 1 : 0) + (socialProviders.github ? 1 : 0);
 
   const inputCls =
     "w-full px-3.5 py-2.5 rounded border border-light-outline-variant bg-white text-sm focus:outline-none focus:border-light-primary focus:ring-2 focus:ring-light-primary/15";
@@ -301,123 +347,142 @@ export function AuthScreen() {
       <main className="flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-md flex flex-col gap-5">
           <div className="flex lg:hidden items-center gap-3">
-            <img src="/logo-256.png?v=3" alt="ExamVision AI" className="w-11 h-11 object-contain shrink-0" />
+            <img
+              src="/logo-256.png?v=3"
+              alt="ExamVision AI"
+              className="w-11 h-11 object-contain shrink-0"
+            />
             <p className="text-lg font-semibold">ExamVision AI</p>
           </div>
 
           <div className="flex flex-col gap-1">
             <h1 className="font-headline text-2xl font-bold text-light-on-surface">
               {otpStepActive
-                ? "Check your email inbox"
-                : mode === "register"
-                ? "Create your teacher account"
-                : mode === "email_code"
-                ? "Sign in with email code"
-                : "Sign in to your account"}
+                ? "Verify your email address"
+                : tab === "register"
+                ? "Create your account"
+                : "Sign in to ExamVision AI"}
             </h1>
             <p className="text-sm text-light-on-surface-variant">
               {otpStepActive
                 ? `Enter the 6-digit verification code sent to ${email}.`
-                : mode === "register"
-                ? "We verify every email address with a 6-digit code so your account stays secure."
-                : "Continue with Google, a connected account, or your verified email."}
+                : tab === "register"
+                ? "Enter your real email address — we'll send a 6-digit verification code before activating your login."
+                : "Sign in with your verified email address to continue."}
             </p>
           </div>
 
-          {/* Social OAuth Buttons (hidden while entering 6-digit OTP) */}
+          {/* Primary Sign In / Sign Up Switcher */}
           {!otpStepActive && (
+            <div className="grid grid-cols-2 gap-1 bg-light-surface-container p-1 rounded">
+              <button
+                type="button"
+                onClick={() => switchTab("login")}
+                className={`py-2 rounded text-sm font-semibold transition-colors ${
+                  tab === "login"
+                    ? "bg-white shadow-xs text-light-primary"
+                    : "text-light-on-surface-variant hover:text-light-on-surface"
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => switchTab("register")}
+                className={`py-2 rounded text-sm font-semibold transition-colors ${
+                  tab === "register"
+                    ? "bg-white shadow-xs text-light-primary"
+                    : "text-light-on-surface-variant hover:text-light-on-surface"
+                }`}
+              >
+                Sign Up (New User)
+              </button>
+            </div>
+          )}
+
+          {/* Social Sign-In Buttons (rendered automatically whenever active on this domain) */}
+          {!otpStepActive && anySocialEnabled && (
             <>
               <div className="flex flex-col gap-2.5">
-                <button
-                  type="button"
-                  disabled={Boolean(socialBusy) || busy}
-                  onClick={() => startSocialLogin("google")}
-                  className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
-                >
-                  {socialBusy === "google" ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-                  ) : (
-                    <GoogleIcon />
-                  )}
-                  <span>Continue with Google</span>
-                </button>
-
-                <div className="grid grid-cols-2 gap-2.5">
+                {socialProviders.google && (
                   <button
                     type="button"
                     disabled={Boolean(socialBusy) || busy}
-                    onClick={() => startSocialLogin("microsoft")}
-                    className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
+                    onClick={() => startSocialLogin("google")}
+                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
                   >
-                    {socialBusy === "microsoft" ? (
+                    {socialBusy === "google" ? (
                       <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
                     ) : (
-                      <MicrosoftIcon />
+                      <GoogleIcon />
                     )}
-                    <span>Microsoft</span>
+                    <span>Continue with Google</span>
                   </button>
+                )}
 
-                  <button
-                    type="button"
-                    disabled={Boolean(socialBusy) || busy}
-                    onClick={() => startSocialLogin("github")}
-                    className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
+                {secondarySocialCount > 0 && (
+                  <div
+                    className={`grid gap-2.5 ${
+                      secondarySocialCount === 2 ? "grid-cols-2" : "grid-cols-1"
+                    }`}
                   >
-                    {socialBusy === "github" ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-                    ) : (
-                      <GitHubIcon />
+                    {socialProviders.microsoft && (
+                      <button
+                        type="button"
+                        disabled={Boolean(socialBusy) || busy}
+                        onClick={() => startSocialLogin("microsoft")}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
+                      >
+                        {socialBusy === "microsoft" ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
+                        ) : (
+                          <MicrosoftIcon />
+                        )}
+                        <span>Continue with Microsoft</span>
+                      </button>
                     )}
-                    <span>GitHub</span>
-                  </button>
-                </div>
+
+                    {socialProviders.github && (
+                      <button
+                        type="button"
+                        disabled={Boolean(socialBusy) || busy}
+                        onClick={() => startSocialLogin("github")}
+                        className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
+                      >
+                        {socialBusy === "github" ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
+                        ) : (
+                          <GitHubIcon />
+                        )}
+                        <span>Continue with GitHub</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="relative flex items-center py-0.5">
                 <div className="grow border-t border-light-outline-variant" />
                 <span className="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-light-outline">
-                  or continue with email
+                  or use email
                 </span>
                 <div className="grow border-t border-light-outline-variant" />
-              </div>
-
-              {/* Mode Switcher Tabs */}
-              <div className="grid grid-cols-3 gap-1 bg-light-surface-container p-1 rounded">
-                {(
-                  [
-                    { id: "login", label: "Password" },
-                    { id: "email_code", label: "Email Code" },
-                    { id: "register", label: "Sign Up" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => switchMode(tab.id)}
-                    className={`py-1.5 rounded text-xs font-semibold transition-colors ${
-                      mode === tab.id
-                        ? "bg-white shadow-xs text-light-primary"
-                        : "text-light-on-surface-variant hover:text-light-on-surface"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
               </div>
             </>
           )}
 
-          {/* OTP Verification Form OR Main Email Form */}
+          {/* Green banner (e.g. after email verification completes!) */}
+          {successMsg && (
+            <div className="flex items-start gap-2.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 rounded leading-relaxed">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          {/* Form */}
           <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
             {otpStepActive ? (
               <>
-                {infoMsg && (
-                  <div className="flex items-start gap-2.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 rounded">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>{infoMsg}</span>
-                  </div>
-                )}
-
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="otp" className="text-xs font-semibold">
                     6-Digit Verification Code
@@ -438,14 +503,15 @@ export function AuthScreen() {
                     className="w-full px-4 py-3 rounded border border-light-outline-variant bg-white text-center font-mono text-2xl font-bold tracking-[0.45em] focus:outline-none focus:border-light-primary focus:ring-2 focus:ring-light-primary/15"
                   />
                   <span className="text-[11px] text-light-on-surface-variant">
-                    Check your inbox (and Spam/Promotions folder) for the 6-digit code.
+                    Open your email inbox (or Spam/Promotions folder) and enter the 6-digit
+                    code we just sent.
                   </span>
                 </div>
 
                 {error && (
                   <p
                     role="alert"
-                    className="text-xs text-light-error bg-red-50 border border-red-200 px-3 py-2 rounded"
+                    className="text-xs text-light-error bg-red-50 border border-red-200 px-3 py-2 rounded leading-relaxed"
                   >
                     {error}
                   </p>
@@ -464,9 +530,9 @@ export function AuthScreen() {
                   <span>
                     {busy
                       ? "Verifying code..."
-                      : mode === "register"
-                      ? "Verify Email & Create Account"
-                      : "Verify & Sign In"}
+                      : tab === "register"
+                      ? "Verify Email & Activate Account"
+                      : "Verify Code & Sign In"}
                   </span>
                 </button>
 
@@ -477,6 +543,7 @@ export function AuthScreen() {
                       setOtpStepActive(false);
                       setOtpCode("");
                       setError(null);
+                      setSuccessMsg(null);
                     }}
                     className="inline-flex items-center gap-1 font-semibold text-light-on-surface-variant hover:text-light-on-surface"
                   >
@@ -489,7 +556,7 @@ export function AuthScreen() {
                     disabled={busy || resendCooldown > 0}
                     onClick={() =>
                       requestVerificationCode(
-                        mode === "register" ? "register" : "login_otp"
+                        tab === "register" ? "register" : "login_otp"
                       )
                     }
                     className="font-semibold text-light-primary hover:underline disabled:text-light-outline disabled:no-underline"
@@ -502,7 +569,7 @@ export function AuthScreen() {
               </>
             ) : (
               <>
-                {mode === "register" && (
+                {tab === "register" && (
                   <>
                     <div className="flex flex-col gap-1">
                       <label htmlFor="name" className="text-xs font-semibold">
@@ -553,23 +620,38 @@ export function AuthScreen() {
                   />
                 </div>
 
-                {mode !== "email_code" && (
+                {!(tab === "login" && useEmailCodeLogin) && (
                   <div className="flex flex-col gap-1">
-                    <label htmlFor="password" className="text-xs font-semibold">
-                      Password
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="password" className="text-xs font-semibold">
+                        Password
+                      </label>
+                      {tab === "login" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseEmailCodeLogin(true);
+                            setError(null);
+                            setSuccessMsg(null);
+                          }}
+                          className="text-[11px] font-semibold text-light-primary hover:underline"
+                        >
+                          Sign in with email code instead
+                        </button>
+                      )}
+                    </div>
                     <div className="relative">
                       <input
                         id="password"
                         type={showPassword ? "text" : "password"}
                         required
                         autoComplete={
-                          mode === "login" ? "current-password" : "new-password"
+                          tab === "login" ? "current-password" : "new-password"
                         }
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder={
-                          mode === "register" ? "At least 8 characters" : "Your password"
+                          tab === "register" ? "Create a password (8+ characters)" : "Your password"
                         }
                         className={`${inputCls} pr-10`}
                       />
@@ -589,7 +671,25 @@ export function AuthScreen() {
                   </div>
                 )}
 
-                {mode === "register" && (
+                {tab === "login" && useEmailCodeLogin && (
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-light-on-surface-variant">
+                      We&apos;ll send a 6-digit login code to your verified email.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseEmailCodeLogin(false);
+                        setError(null);
+                      }}
+                      className="font-semibold text-light-primary hover:underline shrink-0 ml-2"
+                    >
+                      Use password
+                    </button>
+                  </div>
+                )}
+
+                {tab === "register" && (
                   <div className="flex flex-col gap-1">
                     <label htmlFor="confirm" className="text-xs font-semibold">
                       Confirm password
@@ -623,19 +723,19 @@ export function AuthScreen() {
                 >
                   {busy ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : mode !== "login" ? (
+                  ) : tab === "register" || useEmailCodeLogin ? (
                     <Mail className="w-4 h-4" />
                   ) : null}
                   <span>
                     {busy
-                      ? mode === "login"
+                      ? tab === "login" && !useEmailCodeLogin
                         ? "Signing in..."
-                        : "Verifying email & sending code..."
-                      : mode === "login"
-                      ? "Sign In"
-                      : mode === "email_code"
-                      ? "Send 6-Digit Sign-In Code"
-                      : "Send Verification Code"}
+                        : "Checking email & sending code..."
+                      : tab === "register"
+                      ? "Send Verification Code"
+                      : useEmailCodeLogin
+                      ? "Send 6-Digit Login Code"
+                      : "Sign In"}
                   </span>
                 </button>
               </>
@@ -644,15 +744,15 @@ export function AuthScreen() {
 
           {!otpStepActive && (
             <p className="text-xs text-center text-light-on-surface-variant">
-              {mode === "register" ? "Already have an account? " : "New to ExamVision AI? "}
+              {tab === "register"
+                ? "Already verified your email? "
+                : "First time using ExamVision AI? "}
               <button
                 type="button"
-                onClick={() =>
-                  switchMode(mode === "register" ? "login" : "register")
-                }
+                onClick={() => switchTab(tab === "register" ? "login" : "register")}
                 className="font-semibold text-light-primary hover:underline"
               >
-                {mode === "register" ? "Sign in" : "Create a verified account"}
+                {tab === "register" ? "Sign in here" : "Sign up & verify your email"}
               </button>
             </p>
           )}

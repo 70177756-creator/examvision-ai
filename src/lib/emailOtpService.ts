@@ -74,7 +74,7 @@ export async function sendEmailVerificationOtp(rawEmail: string): Promise<SendOt
     }
   }
 
-  // 2. Managed Neon Auth Shared Email Service (delivers real 6-digit OTP to inbox)
+  // 2. Managed Neon Auth Shared Email Service (uses type "sign-in" so brand-new emails receive a real 6-digit OTP)
   const neonAuthUrl = resolveNeonAuthBaseUrl();
   if (neonAuthUrl) {
     try {
@@ -86,7 +86,7 @@ export async function sendEmailVerificationOtp(rawEmail: string): Promise<SendOt
         },
         body: JSON.stringify({
           email,
-          type: "email-verification",
+          type: "sign-in",
         }),
       });
       if (res.ok) {
@@ -148,7 +148,7 @@ export async function verifyEmailOtpCode(
     return { ok: false, error: "Incorrect verification code. Please check your inbox and try again." };
   }
 
-  // 2. Check Managed Neon Auth OTP
+  // 2. Check Managed Neon Auth OTP (matches type "sign-in" used during send)
   const neonAuthUrl = resolveNeonAuthBaseUrl();
   if (neonAuthUrl) {
     try {
@@ -160,11 +160,20 @@ export async function verifyEmailOtpCode(
         },
         body: JSON.stringify({
           email,
-          type: "email-verification",
+          type: "sign-in",
           otp,
         }),
       });
       if (res.ok) {
+        // Consume the single-use OTP so it cannot be reused
+        fetch(`${neonAuthUrl}/sign-in/email-otp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://localhost:3000",
+          },
+          body: JSON.stringify({ email, otp }),
+        }).catch(() => undefined);
         return { ok: true };
       }
       const errBody = await res.json().catch(() => ({}));

@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDbConnection } from "@/db";
 import { users } from "@/db/schema";
@@ -12,7 +12,6 @@ import {
 } from "@/lib/auth";
 import { verifyEmailDomainExists } from "@/lib/emailValidator";
 import { sendEmailVerificationOtp, verifyEmailOtpCode } from "@/lib/emailOtpService";
-import { findOrCreateVerifiedUser } from "@/lib/upsertAuthUser";
 
 function withSessionCookie(res: NextResponse, token: string): NextResponse {
   res.cookies.set(SESSION_COOKIE_NAME, token, {
@@ -25,9 +24,67 @@ function withSessionCookie(res: NextResponse, token: string): NextResponse {
   return res;
 }
 
-export async function GET() {
-  const user = await getCurrentSessionUser();
-  return NextResponse.json({ user });
+function resolveRequestOrigin(req: NextRequest): string {
+  const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
+  const host =
+    req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
+  return `${proto}://${host}`.replace(/\/+$/, "");
+}
+
+async function detectActiveSocialProviders(origin: string): Promise<{
+  google: boolean;
+  microsoft: boolean;
+  github: boolean;
+}> {
+  let google = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  let microsoft = Boolean(
+    process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET
+  );
+  let github = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
+
+  try {
+    const { db, isNeonCloud } = await getDbConnection();
+    if (db && isNeonCloud) {
+      const res = await db.execute(
+        sql`SELECT social_providers, trusted_origins, allow_localhost FROM neon_auth.project_config LIMIT 1`
+      );
+      const row = (res as unknown as { rows?: Record<string, unknown>[] })?.rows?.[0] ??
+        (Array.isArray(res) ? (res[0] as Record<string, unknown>) : null);
+
+      if (row) {
+        const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+        const trustedList = Array.isArray(row.trusted_origins)
+          ? (row.trusted_origins as string[]).map((u) => String(u).replace(/\/+$/, ""))
+          : [];
+        const originAllowed =
+          (isLocal && Boolean(row.allow_localhost)) || trustedList.includes(origin);
+
+        if (originAllowed && Array.isArray(row.social_providers)) {
+          const ids = new Set(
+            (row.social_providers as { id?: string }[]).map((p) =>
+              String(p?.id || "").toLowerCase()
+            )
+          );
+          if (ids.has("google")) google = true;
+          if (ids.has("microsoft")) microsoft = true;
+          if (ids.has("github")) github = true;
+        }
+      }
+    }
+  } catch {
+    // Ignore if neon_auth schema is absent
+  }
+
+  return { google, microsoft, github };
+}
+
+export async function GET(req: NextRequest) {
+  const origin = resolveRequestOrigin(req);
+  const [user, socialProviders] = await Promise.all([
+    getCurrentSessionUser(),
+    detectActiveSocialProviders(origin),
+  ]);
+  return NextResponse.json({ user, socialProviders });
 }
 
 export async function POST(req: NextRequest) {
@@ -48,9 +105,19 @@ export async function POST(req: NextRequest) {
   const { db } = await getDbConnection();
   const rawEmail = String(body.email || "").trim().toLowerCase();
 
-  // Step 1 of Signup or Passwordless Login: Verify email domain exists + send real 6-digit OTP to inbox
+  // Step 1: Validate real email existence (DNS MX) & send 6-digit verification code to inbox
   if (action === "send_verification_code") {
     const purpose = body.purpose === "login_otp" ? "login_otp" : "register";
+
+    const domainCheck = await verifyEmailDomainExists(rawEmail);
+    if (!domainCheck.valid) {
+      return NextResponse.json({ error: domainCheck.error }, { status: 400 });
+    }
+    const cleanEmail = domainCheck.normalizedEmail;
+
+    const existingAccount = !db
+      ? getInMemoryStore().users.find((u) => u.email === cleanEmail) ?? null
+      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ?? null;
 
     if (purpose === "register") {
       const name = String(body.name || "").trim();
@@ -64,25 +131,32 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-
-      // Check if account already exists before sending signup OTP
-      const alreadyExists = !db
-        ? getInMemoryStore().users.some((u) => u.email === rawEmail)
-        : (await db.select({ id: users.id }).from(users).where(eq(users.email, rawEmail)).limit(1))
-            .length > 0;
-
-      if (alreadyExists) {
+      if (existingAccount) {
         return NextResponse.json(
-          { error: "An account with this email already exists. Please sign in instead." },
+          { error: "This email is already verified and registered. Please sign in instead." },
           { status: 409 }
+        );
+      }
+    } else {
+      // Sign-in via email code requires an already-verified registered account
+      if (!existingAccount) {
+        return NextResponse.json(
+          {
+            error:
+              "No account found for this email. Please switch to 'Sign Up' to verify your email first.",
+          },
+          { status: 404 }
         );
       }
     }
 
-    const sent = await sendEmailVerificationOtp(rawEmail);
+    const sent = await sendEmailVerificationOtp(cleanEmail);
     if (!sent.ok) {
       return NextResponse.json(
-        { error: sent.error || "Could not verify email address.", cooldownSeconds: sent.cooldownSeconds },
+        {
+          error: sent.error || "Could not send verification code.",
+          cooldownSeconds: sent.cooldownSeconds,
+        },
         { status: 400 }
       );
     }
@@ -90,24 +164,44 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       email: sent.email,
-      message: `We sent a 6-digit verification code to ${sent.email}.`,
+      message: `A 6-digit verification code has been sent to ${sent.email}.`,
     });
   }
 
-  // Passwordless Sign-In / Instant Account Verification via 6-digit Email OTP
+  // Sign-In with 6-digit code (for existing verified users who prefer code login / forgot password)
   if (action === "login_otp") {
     const domainCheck = await verifyEmailDomainExists(rawEmail);
     if (!domainCheck.valid) {
       return NextResponse.json({ error: domainCheck.error }, { status: 400 });
     }
-    const otpCheck = await verifyEmailOtpCode(domainCheck.normalizedEmail, String(body.otp || ""));
+    const cleanEmail = domainCheck.normalizedEmail;
+
+    const existingAccount = !db
+      ? getInMemoryStore().users.find((u) => u.email === cleanEmail) ?? null
+      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ?? null;
+
+    if (!existingAccount) {
+      return NextResponse.json(
+        {
+          error:
+            "No account found for this email. Please use 'Sign Up' to verify your email first.",
+        },
+        { status: 404 }
+      );
+    }
+
+    const otpCheck = await verifyEmailOtpCode(cleanEmail, String(body.otp || ""));
     if (!otpCheck.ok) {
       return NextResponse.json({ error: otpCheck.error }, { status: 400 });
     }
-    const authUser = await findOrCreateVerifiedUser({
-      email: domainCheck.normalizedEmail,
-      name: body.name,
-    });
+
+    const authUser: AuthUser = {
+      id: existingAccount.id,
+      name: existingAccount.name,
+      email: existingAccount.email,
+      role: existingAccount.role === "admin" ? "admin" : "teacher",
+      department: existingAccount.department,
+    };
     const token = await signSessionToken(authUser);
     return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
   }
@@ -123,7 +217,7 @@ export async function POST(req: NextRequest) {
   }
   const email = emailCheck.normalizedEmail;
 
-  // Step 2 of Signup: Verify the 6-digit OTP code from inbox, then create account
+  // Step 2 of New User Sign-Up: Verify the 6-digit email code -> register verified account -> prompt user to Sign In
   if (action === "register") {
     const name = String(body.name || "").trim();
     const department = String(body.department || "").trim();
@@ -168,12 +262,15 @@ export async function POST(req: NextRequest) {
       await db.insert(users).values({ id, name, email, passwordHash, role, department });
     }
 
-    const authUser: AuthUser = { id, name, email, role, department };
-    const token = await signSessionToken(authUser);
-    return withSessionCookie(NextResponse.json({ ok: true, user: authUser, isNew: true }), token);
+    return NextResponse.json({
+      ok: true,
+      verifiedAndRegistered: true,
+      email,
+      message: "Email verified! Your account is ready — please sign in below.",
+    });
   }
 
-  // Standard Email + Password Sign In
+  // Standard Email + Password Sign In (only verified registered emails exist in `users`)
   let targetUser: {
     id: string;
     name: string;
@@ -190,8 +287,21 @@ export async function POST(req: NextRequest) {
     targetUser = found[0] ?? null;
   }
 
-  if (!targetUser || !(await bcrypt.compare(password, targetUser.passwordHash))) {
-    return NextResponse.json({ error: "Incorrect email or password." }, { status: 401 });
+  if (!targetUser) {
+    return NextResponse.json(
+      {
+        error:
+          "No account found for this email. Tap 'Sign Up' above to verify your email and create an account.",
+      },
+      { status: 404 }
+    );
+  }
+
+  if (!(await bcrypt.compare(password, targetUser.passwordHash))) {
+    return NextResponse.json(
+      { error: "Incorrect password. Please try again." },
+      { status: 401 }
+    );
   }
 
   const authUser: AuthUser = {

@@ -34,7 +34,13 @@ interface ExamVisionContextValue {
     name?: string;
     department?: string;
     otp?: string;
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    verifiedAndRegistered?: boolean;
+    email?: string;
+    message?: string;
+    error?: string;
+  }>;
   logout: () => Promise<void>;
   guideOpen: boolean;
   openGuide: () => void;
@@ -200,14 +206,19 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         if (!res.ok) {
           return { ok: false, error: data.error || "Something went wrong. Please try again." };
         }
+        if (data.verifiedAndRegistered) {
+          return {
+            ok: true,
+            verifiedAndRegistered: true,
+            email: data.email,
+            message:
+              data.message || "Email verified! Please sign in with your verified email.",
+          };
+        }
         setActiveSection("dashboard");
         setLoading(true);
         await refreshState();
-        notify(
-          payload.action === "register"
-            ? `Welcome to ExamVision AI, ${data.user.name}!`
-            : `Welcome back, ${data.user.name}!`
-        );
+        notify(`Welcome back, ${data.user.name}!`);
         return { ok: true };
       } catch {
         return { ok: false, error: "Network error. Please check your connection." };

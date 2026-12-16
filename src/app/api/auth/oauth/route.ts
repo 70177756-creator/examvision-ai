@@ -160,14 +160,14 @@ export async function GET(req: NextRequest) {
       if (errCode === "INVALID_CALLBACKURL" || upstream.status === 403) {
         return redirectWithNotice(
           origin,
-          `To activate ${label} Sign-In on ${origin}, add "${origin}" under Trusted Domains in your Auth settings — or sign in right now using Email Verification below.`
+          `${label} Sign-In is currently unavailable. Please sign up or sign in with your verified email below.`
         );
       }
 
       if (errCode === "PROVIDER_NOT_SUPPORTED") {
         return redirectWithNotice(
           origin,
-          `${label} Sign-In is not enabled yet for this workspace. Use Continue with Google or Email Verification below.`
+          `${label} Sign-In is currently unavailable. Please sign up or sign in with your verified email below.`
         );
       }
     } catch {
@@ -178,6 +178,6 @@ export async function GET(req: NextRequest) {
   const label = providerRaw.charAt(0).toUpperCase() + providerRaw.slice(1);
   return redirectWithNotice(
     origin,
-    `${label} Sign-In is not configured yet. Please use Email Verification below.`
+    `${label} Sign-In is currently unavailable. Please sign up or sign in with your verified email below.`
   );
 }
