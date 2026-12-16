@@ -9,67 +9,63 @@ import {
   Trash2,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+import { QUESTION_TYPE_LABELS } from "@/lib/labels";
 import { Exam, ExamQuestion, QuestionType, RubricCriterion } from "@/types/exam";
 
-const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
-  MCQ: "MCQ (OMR Bubble)",
-  FILL_BLANK: "Fill-in-the-Blank",
-  SHORT_ANSWER: "Short Answer (Rubric)",
-  MATH: "Math / Symbolic (SymPy)",
-};
+function makeStarterQuestion(): ExamQuestion {
+  const now = Date.now();
+  return {
+    id: `q-${now}`,
+    number: 1,
+    type: "SHORT_ANSWER",
+    prompt: "",
+    maxMarks: 5,
+    referenceAnswer: "",
+    rubricCriteria: [
+      {
+        id: `crit-${now}-1`,
+        description: "",
+        keywords: [],
+        weight: 3,
+      },
+      {
+        id: `crit-${now}-2`,
+        description: "",
+        keywords: [],
+        weight: 2,
+      },
+    ],
+  };
+}
 
 export function ExamManagerView() {
   const {
     exams,
     saveExam,
+    deleteExam,
     setActiveSection,
     setSelectedScannerExamId,
+    notify,
   } = useExamVision();
 
   const [selectedId, setSelectedId] = useState<string>(exams[0]?.id || "new");
   const existingExam = exams.find((e) => e.id === selectedId);
 
-  const [title, setTitle] = useState<string>(
-    existingExam?.title || "FBISE Physics Part-II Pre-Board Exam"
-  );
-  const [subject, setSubject] = useState<string>(existingExam?.subject || "Physics");
-  const [gradeLevel, setGradeLevel] = useState<string>(
-    existingExam?.gradeLevel || "Grade 12 (FSc Part-II)"
-  );
+  const [title, setTitle] = useState<string>(existingExam?.title || "");
+  const [subject, setSubject] = useState<string>(existingExam?.subject || "");
+  const [gradeLevel, setGradeLevel] = useState<string>(existingExam?.gradeLevel || "");
   const [questions, setQuestions] = useState<ExamQuestion[]>(
-    existingExam?.questions || []
+    existingExam?.questions?.length ? existingExam.questions : [makeStarterQuestion()]
   );
+  const [saving, setSaving] = useState(false);
 
   const loadExamIntoEditor = (id: string) => {
     setSelectedId(id);
     if (id === "new") {
       setTitle("");
-      setSubject("Physics");
-      setGradeLevel("Grade 11 (FSc Part-I)");
-      setQuestions([
-        {
-          id: `q-${Date.now()}`,
-          number: 1,
-          type: "SHORT_ANSWER",
-          prompt: "",
-          maxMarks: 5,
-          referenceAnswer: "",
-          rubricCriteria: [
-            {
-              id: `crit-${Date.now()}`,
-              description: "Defines core concept accurately",
-              keywords: ["concept"],
-              weight: 3,
-            },
-            {
-              id: `crit-${Date.now() + 1}`,
-              description: "Includes formula or physical unit",
-              keywords: ["formula"],
-              weight: 2,
-            },
-          ],
-        },
-      ]);
+      setSubject("");
+      setGradeLevel("");
+      setQuestions([makeStarterQuestion()]);
       return;
     }
     const found = exams.find((e) => e.id === id);
@@ -92,21 +88,21 @@ export function ExamManagerView() {
       prompt: "",
       maxMarks: defaultMax,
       mcqOptions:
-        type === "MCQ" ? { A: "Option A", B: "Option B", C: "Option C", D: "Option D" } : undefined,
-      correctOption: type === "MCQ" ? "B" : undefined,
+        type === "MCQ" ? { A: "", B: "", C: "", D: "" } : undefined,
+      correctOption: type === "MCQ" ? "A" : undefined,
       acceptedBlanks: type === "FILL_BLANK" ? [""] : undefined,
-      referenceAnswer: type === "MCQ" ? "B" : "",
+      referenceAnswer: type === "MCQ" ? "A" : "",
       rubricCriteria: [
         {
           id: `${baseId}-c1`,
           description:
             type === "MCQ"
-              ? "Selects correct MCQ bubble"
+              ? "Selects the correct option"
               : type === "FILL_BLANK"
-              ? "Matches required blank term"
+              ? "Provides the required word or value"
               : type === "MATH"
-              ? "Algebraically equivalent final symbolic expression"
-              : "Satisfies primary conceptual rubric point",
+              ? "Correct final mathematical expression or value"
+              : "",
           keywords: [],
           weight: defaultMax,
         },
@@ -183,24 +179,55 @@ export function ExamManagerView() {
   const totalExamMarks = questions.reduce((acc, q) => acc + Number(q.maxMarks || 0), 0);
 
   const handleSaveExam = async () => {
-    const id = selectedId === "new" ? `exam-${Date.now()}` : selectedId;
-    const examObj: Exam = {
-      id,
-      title: title.trim() || "Untitled STEM Exam",
-      subject: subject.trim() || "STEM",
-      gradeLevel: gradeLevel.trim() || "Grade 11",
-      term: "Fall Term",
-      createdAt: existingExam?.createdAt || new Date().toISOString(),
-      totalMarks: Number(totalExamMarks.toFixed(2)),
-      questions,
-    };
-    await saveExam(examObj);
-    setSelectedId(id);
+    if (!title.trim()) {
+      notify("Please enter an Exam Title before saving.");
+      return;
+    }
+    if (questions.length === 0) {
+      notify("Please add at least one question.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const id = selectedId === "new" ? `exam-${Date.now()}` : selectedId;
+      const examObj: Exam = {
+        id,
+        title: title.trim(),
+        subject: subject.trim() || "General",
+        gradeLevel: gradeLevel.trim() || "Standard",
+        term: "Current",
+        createdAt: existingExam?.createdAt || new Date().toISOString(),
+        totalMarks: Number(totalExamMarks.toFixed(2)),
+        questions: questions.map((q, idx) => ({
+          ...q,
+          number: idx + 1,
+          rubricCriteria: q.rubricCriteria.map((c, cIdx) => ({
+            ...c,
+            description: c.description.trim() || `Marking point #${cIdx + 1}`,
+          })),
+        })),
+      };
+      const saved = await saveExam(examObj);
+      if (saved) setSelectedId(saved.id);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteCurrentExam = async () => {
+    if (selectedId === "new") return;
+    await deleteExam(selectedId);
+    const remaining = exams.filter((e) => e.id !== selectedId);
+    if (remaining[0]) {
+      loadExamIntoEditor(remaining[0].id);
+    } else {
+      loadExamIntoEditor("new");
+    }
   };
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Top Exam Switcher & New Exam Button */}
+      {/* Top Exam Switcher & Action Buttons */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           {exams.map((ex) => (
@@ -227,18 +254,29 @@ export function ExamManagerView() {
             }`}
           >
             <Plus className="w-4 h-4" />
-            <span>New Exam Blueprint</span>
+            <span>New Exam</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedId !== "new" && (
+            <button
+              type="button"
+              onClick={handleDeleteCurrentExam}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded border border-red-200 text-light-error hover:bg-red-50 text-xs sm:text-sm font-semibold"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Delete</span>
+            </button>
+          )}
           <button
             type="button"
+            disabled={saving}
             onClick={handleSaveExam}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
-            <span>Save Exam &amp; Rubrics</span>
+            <span>{saving ? "Saving..." : "Save Exam"}</span>
           </button>
           {selectedId !== "new" && (
             <button
@@ -250,13 +288,13 @@ export function ExamManagerView() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-sm font-semibold"
             >
               <ScanLine className="w-4 h-4 text-light-primary" />
-              <span>Scan for This Exam</span>
+              <span>Scan Papers</span>
             </button>
           )}
         </div>
       </section>
 
-      {/* Exam Metadata Card */}
+      {/* Exam Details Card */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="md:col-span-2 flex flex-col gap-1">
           <label className="text-xs font-semibold text-light-on-surface-variant">
@@ -266,7 +304,7 @@ export function ExamManagerView() {
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="e.g. FBISE Physics Part-I Midterm"
+            placeholder="e.g. Midterm Physics Exam"
             className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
           />
         </div>
@@ -278,33 +316,34 @@ export function ExamManagerView() {
             type="text"
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
-            placeholder="Physics / Chemistry / Math"
+            placeholder="e.g. Physics, Mathematics, Biology"
             className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
           />
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-xs font-semibold text-light-on-surface-variant">
-            Grade / Board &amp; Total Marks
+            Class / Grade &amp; Total Marks
           </label>
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={gradeLevel}
               onChange={(e) => setGradeLevel(e.target.value)}
+              placeholder="e.g. Grade 11 — Section A"
               className="w-full px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
             />
             <span className="shrink-0 px-2.5 py-2 rounded bg-light-secondary-container text-light-primary font-mono text-xs font-bold">
-              {totalExamMarks.toFixed(1)} pts
+              {totalExamMarks.toFixed(1)} marks
             </span>
           </div>
         </div>
       </section>
 
-      {/* Questions & Granular Rubric Builder */}
+      {/* Questions & Marking Points Builder */}
       <section className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-semibold text-light-on-surface">
-            Questions &amp; Granular Rubric Weights ({questions.length})
+            Questions &amp; Marking Scheme ({questions.length})
           </h3>
           <div className="flex flex-wrap items-center gap-2">
             {(["MCQ", "FILL_BLANK", "SHORT_ANSWER", "MATH"] as QuestionType[]).map(
@@ -316,7 +355,7 @@ export function ExamManagerView() {
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-white border border-light-outline-variant hover:border-light-primary text-xs font-semibold text-light-on-surface"
                 >
                   <Plus className="w-3.5 h-3.5 text-light-primary" />
-                  <span>+ {QUESTION_TYPE_LABELS[qType]}</span>
+                  <span>{QUESTION_TYPE_LABELS[qType]}</span>
                 </button>
               )
             )}
@@ -347,7 +386,7 @@ export function ExamManagerView() {
                   ))}
                 </select>
                 <span className="text-xs font-semibold text-light-primary bg-light-secondary-container px-2.5 py-1 rounded">
-                  Weight Sum: {q.maxMarks.toFixed(1)} marks
+                  {q.maxMarks.toFixed(1)} marks
                 </span>
               </div>
 
@@ -364,18 +403,18 @@ export function ExamManagerView() {
             {/* Question Prompt */}
             <div className="flex flex-col gap-1">
               <label className="text-xs font-semibold text-light-on-surface-variant">
-                Question Prompt
+                Question
               </label>
               <textarea
                 rows={2}
                 value={q.prompt}
                 onChange={(e) => updateQuestion(q.id, { prompt: e.target.value })}
-                placeholder="Enter exam question statement..."
+                placeholder="Write the question as it appears on the exam paper..."
                 className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
               />
             </div>
 
-            {/* Type-specific Reference Answer Controls */}
+            {/* Type-specific Answer Key Controls */}
             {q.type === "MCQ" && (
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 bg-light-surface-container-low p-3.5 rounded">
                 {(["A", "B", "C", "D"] as const).map((opt) => (
@@ -397,16 +436,17 @@ export function ExamManagerView() {
                           },
                         })
                       }
+                      placeholder={`Choice ${opt}`}
                       className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white"
                     />
                   </div>
                 ))}
                 <div className="flex flex-col gap-1">
                   <label className="text-[11px] font-bold text-light-emerald">
-                    Correct Key
+                    Correct Option
                   </label>
                   <select
-                    value={q.correctOption || "B"}
+                    value={q.correctOption || "A"}
                     onChange={(e) =>
                       updateQuestion(q.id, {
                         correctOption: e.target.value as "A" | "B" | "C" | "D",
@@ -427,7 +467,7 @@ export function ExamManagerView() {
             {q.type === "FILL_BLANK" && (
               <div className="flex flex-col gap-1 bg-light-surface-container-low p-3.5 rounded">
                 <label className="text-xs font-semibold text-light-on-surface-variant">
-                  Accepted Blank Answers (comma-separated synonyms/units)
+                  Accepted Answers (separate alternative spellings or units with commas)
                 </label>
                 <input
                   type="text"
@@ -442,7 +482,7 @@ export function ExamManagerView() {
                       referenceAnswer: list[0] || "",
                     });
                   }}
-                  placeholder="e.g. displacement, total displacement"
+                  placeholder="e.g. mitochondria, mitochondrion"
                   className="px-3 py-1.5 rounded border border-light-outline-variant text-sm bg-white"
                 />
               </div>
@@ -452,8 +492,8 @@ export function ExamManagerView() {
               <div className="flex flex-col gap-1 bg-light-surface-container-low p-3.5 rounded">
                 <label className="text-xs font-semibold text-light-on-surface-variant">
                   {q.type === "MATH"
-                    ? "Reference Symbolic Expression / Equation (Verified by SymPy)"
-                    : "Reference Instructor Model Answer (Encoded by Sentence-Transformers)"}
+                    ? "Correct Mathematical Answer / Formula"
+                    : "Model Answer (Answer Key)"}
                 </label>
                 <input
                   type="text"
@@ -464,7 +504,7 @@ export function ExamManagerView() {
                   placeholder={
                     q.type === "MATH"
                       ? "e.g. 3*x^2 + 2  or  (v - u)/t"
-                      : "Enter ideal reference response..."
+                      : "Write the expected full-marks answer..."
                   }
                   className={`px-3 py-2 rounded border border-light-outline-variant text-sm bg-white ${
                     q.type === "MATH" ? "font-mono" : ""
@@ -473,11 +513,11 @@ export function ExamManagerView() {
               </div>
             )}
 
-            {/* Granular Rubric Criteria Editor with Exact Mark Weights */}
+            {/* Marking Points Editor */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-                  Granular Rubric Criteria &amp; Exact Mark Weights
+                  Marking Points &amp; Marks Breakdown
                 </span>
                 <button
                   type="button"
@@ -485,7 +525,7 @@ export function ExamManagerView() {
                   className="inline-flex items-center gap-1 text-xs font-semibold text-light-primary hover:underline"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Rubric Criterion</span>
+                  <span>Add Marking Point</span>
                 </button>
               </div>
 
@@ -505,7 +545,7 @@ export function ExamManagerView() {
                             description: e.target.value,
                           })
                         }
-                        placeholder={`Criterion #${cIdx + 1} description`}
+                        placeholder={`Marking point #${cIdx + 1} (e.g. States correct definition)`}
                         className="w-full px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white"
                       />
                     </div>
@@ -521,7 +561,7 @@ export function ExamManagerView() {
                               .filter(Boolean),
                           })
                         }
-                        placeholder="Keywords (comma-separated)"
+                        placeholder="Key terms (optional, comma-separated)"
                         className="w-full px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white"
                       />
                     </div>
@@ -536,17 +576,17 @@ export function ExamManagerView() {
                             weight: Math.max(0.25, Number(e.target.value) || 0.5),
                           })
                         }
-                        aria-label="Criterion weight"
+                        aria-label="Marks for this point"
                         className="w-16 px-2 py-1.5 rounded border border-light-outline-variant text-xs font-mono font-bold text-right bg-white"
                       />
                       <span className="text-[11px] font-semibold text-light-on-surface-variant">
-                        pts
+                        marks
                       </span>
                       {q.rubricCriteria.length > 1 && (
                         <button
                           type="button"
                           onClick={() => removeCriterion(q.id, crit.id)}
-                          aria-label="Delete criterion"
+                          aria-label="Delete marking point"
                           className="p-1 text-light-error hover:bg-red-50 rounded"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

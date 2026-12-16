@@ -1,6 +1,4 @@
-import bcrypt from "bcryptjs";
 import { Exam, StudentSubmission } from "@/types/exam";
-import { INITIAL_EXAMS, INITIAL_SUBMISSIONS } from "@/lib/seedData";
 
 export interface MemoryUserRow {
   id: string;
@@ -14,6 +12,7 @@ export interface MemoryUserRow {
 export interface InMemoryRelationalState {
   users: MemoryUserRow[];
   exams: Exam[];
+  examOwners: Record<string, string>;
   submissions: StudentSubmission[];
 }
 
@@ -21,32 +20,14 @@ const globalForMem = globalThis as unknown as {
   __examVisionMemoryState?: InMemoryRelationalState;
 };
 
+/** Temporary store used only when no database is configured. Starts empty. */
 export function getInMemoryStore(): InMemoryRelationalState {
   if (!globalForMem.__examVisionMemoryState) {
-    const teacherHash = bcrypt.hashSync("Teacher@2026", 10);
-    const adminHash = bcrypt.hashSync("Admin@2026", 10);
-
     globalForMem.__examVisionMemoryState = {
-      users: [
-        {
-          id: "usr-maya-lin",
-          name: "Dr. Maya Lin",
-          email: "maya.lin@examvision.edu.pk",
-          passwordHash: teacherHash,
-          role: "teacher",
-          department: "AP & BISE STEM Dept",
-        },
-        {
-          id: "usr-bise-admin",
-          name: "Prof. Tariq Mehmood",
-          email: "admin@examvision.edu.pk",
-          passwordHash: adminHash,
-          role: "admin",
-          department: "Controller of Examinations",
-        },
-      ],
-      exams: JSON.parse(JSON.stringify(INITIAL_EXAMS)),
-      submissions: JSON.parse(JSON.stringify(INITIAL_SUBMISSIONS)),
+      users: [],
+      exams: [],
+      examOwners: {},
+      submissions: [],
     };
   }
   return globalForMem.__examVisionMemoryState;

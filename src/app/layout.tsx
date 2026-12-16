@@ -3,9 +3,9 @@ import "./globals.css";
 import { ExamVisionProvider } from "@/context/ExamVisionContext";
 
 export const metadata: Metadata = {
-  title: "ExamVision AI — Automated Exam Scanning & Rubric Grading Platform",
+  title: "ExamVision AI — Smart Exam Scanning & Grading",
   description:
-    "Full-stack AI exam grading platform with continuous camera page scanning, OpenCV perspective warp, Sentence-Transformer rubrics, and SymPy symbolic math verification.",
+    "Create exams, scan handwritten student answer sheets with your camera, review flagged answers, and download PDF marksheets and Excel class reports.",
   icons: {
     icon: "/logo-256.png",
     shortcut: "/logo-256.png",

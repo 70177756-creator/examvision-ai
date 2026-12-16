@@ -5,14 +5,15 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  FilePlus2,
   FileUp,
-  Flag,
   RefreshCw,
   Send,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+import { QUESTION_TYPE_LABELS } from "@/lib/labels";
 import { ScannedPageRecord } from "@/types/exam";
 
 type AutoScanPhase =
@@ -23,11 +24,11 @@ type AutoScanPhase =
 
 const SAMPLE_W = 160;
 const SAMPLE_H = 120;
-const MOTION_STEADY_MAX = 6.8;      // Mean pixel diff [0..255] below which hand/page is steady
-const PAGE_FLIP_SPIKE_MIN = 17.5;   // Motion spike indicating teacher flipped to next page
-const DUPLICATE_DIFF_MIN = 13.0;    // Structural diff vs last captured frame to block duplicates
-const MIN_SHARPNESS_SCORE = 11.5;   // 2D Laplacian gradient threshold on downsampled buffer
-const STEADY_REQUIRED_MS = 1000;    // ~1.0 second steady hold before auto-capture
+const MOTION_STEADY_MAX = 6.8;
+const PAGE_FLIP_SPIKE_MIN = 17.5;
+const DUPLICATE_DIFF_MIN = 13.0;
+const MIN_SHARPNESS_SCORE = 11.5;
+const STEADY_REQUIRED_MS = 1000;
 
 export function LiveScannerView() {
   const {
@@ -61,20 +62,18 @@ export function LiveScannerView() {
 
   const [scanPhase, setScanPhase] = useState<AutoScanPhase>("IDLE");
   const [steadyProgress, setSteadyProgress] = useState<number>(0);
-  const [liveMotionDiff, setLiveMotionDiff] = useState<number>(0);
-  const [liveSharpness, setLiveSharpness] = useState<number>(0);
+  const [isFrameClear, setIsFrameClear] = useState<boolean>(true);
   const [greenFlashKey, setGreenFlashKey] = useState<number>(0);
 
   const [scannedPages, setScannedPages] = useState<ScannedPageRecord[]>([]);
-  const [studentName, setStudentName] = useState("Omar Raza");
-  const [rollNumber, setRollNumber] = useState("BISE-LHR-2049");
+  const [studentName, setStudentName] = useState("");
+  const [rollNumber, setRollNumber] = useState("");
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [answerOcrConf, setAnswerOcrConf] = useState<Record<string, number>>({});
-  const [ocrStatusBadge, setOcrStatusBadge] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [isGrading, setIsGrading] = useState(false);
   const [isScanningFile, setIsScanningFile] = useState(false);
 
-  // Start with empty answer boxes so real NVIDIA Vision OCR populates them from scanned handwriting
   useEffect(() => {
     if (!currentExam) return;
     const emptyMap: Record<string, string> = {};
@@ -83,14 +82,12 @@ export function LiveScannerView() {
     }
     setAnswerDrafts(emptyMap);
     setAnswerOcrConf({});
-    setOcrStatusBadge(null);
+    setScanNotice(null);
   }, [currentExam]);
 
-  const applyVisionOcrOutput = useCallback(
+  const applyExtractedAnswers = useCallback(
     (ocr: {
       usedVisionApi?: boolean;
-      provider?: string;
-      model?: string;
       answersByQuestionId?: Record<
         string,
         { text?: string; selectedOption?: string; ocrConfidence?: number }
@@ -103,9 +100,10 @@ export function LiveScannerView() {
         setAnswerDrafts((prev) => {
           const next = { ...prev };
           for (const [qId, item] of Object.entries(extracted)) {
-            const val = item.selectedOption && item.selectedOption !== "BLANK"
-              ? item.selectedOption
-              : item.text || "";
+            const val =
+              item.selectedOption && item.selectedOption !== "BLANK"
+                ? item.selectedOption
+                : item.text || "";
             if (val) next[qId] = val;
           }
           return next;
@@ -119,9 +117,9 @@ export function LiveScannerView() {
           }
           return next;
         });
-        setOcrStatusBadge(`NVIDIA Vision OCR (${ocr.model})`);
+        setScanNotice("Handwritten answers read automatically — review below before grading.");
       } else if (ocr.error) {
-        setOcrStatusBadge(`OCR notice: ${ocr.error}`);
+        setScanNotice("Page captured — you can type or adjust answers below before grading.");
       }
     },
     []
@@ -149,11 +147,10 @@ export function LiveScannerView() {
     stopCamera();
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("Browser does not support navigator.mediaDevices.getUserMedia.");
+        throw new Error("Camera access is not supported in this browser.");
       }
       let stream: MediaStream;
       try {
-        // Rear camera default ("environment") for mobile scanning
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: preferredFacing },
@@ -163,7 +160,6 @@ export function LiveScannerView() {
           audio: false,
         });
       } catch {
-        // Fallback to any available webcam on desktop/laptop
         stream = await navigator.mediaDevices.getUserMedia({
           video: true,
           audio: false,
@@ -176,11 +172,9 @@ export function LiveScannerView() {
       }
       setCameraActive(true);
       setScanPhase("WAITING_STEADY");
-    } catch (err) {
+    } catch {
       setCameraError(
-        err instanceof Error
-          ? `${err.message} — Use Image/PDF upload or Load Sample Pakistani BISE Sheet below.`
-          : "Camera permission denied or no camera hardware detected."
+        "Camera permission was blocked or no camera was found. You can still upload photos or PDFs below."
       );
     }
   };
@@ -215,7 +209,7 @@ export function LiveScannerView() {
         setGreenFlashKey((k) => k + 1);
 
         const nextPageNum = scannedPages.length + 1;
-        setOcrStatusBadge("Reading handwriting via NVIDIA Vision OCR...");
+        setScanNotice("Reading handwritten answers from page...");
         const res = await fetch("/api/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -238,21 +232,16 @@ export function LiveScannerView() {
               })),
             ]);
           }
-          applyVisionOcrOutput(data.ocr);
-          notify(
-            data.ocr?.usedVisionApi
-              ? `Captured Page #${nextPageNum} & transcribed handwriting via NVIDIA Vision OCR!`
-              : `Captured Page #${nextPageNum} — flip page to continue scanning!`
-          );
+          applyExtractedAnswers(data.ocr);
+          notify(`Page #${nextPageNum} captured — flip to the next page or grade now.`);
         }
       } finally {
         busyCapturingRef.current = false;
       }
     },
-    [applyVisionOcrOutput, currentExam?.id, notify, scannedPages.length]
+    [applyExtractedAnswers, currentExam?.id, notify, scannedPages.length]
   );
 
-  // Client-Side Frame-Diff Motion & 2D Laplacian Sharpness Stability Loop (~10 FPS)
   useEffect(() => {
     if (!cameraActive) return;
 
@@ -275,7 +264,6 @@ export function LiveScannerView() {
         currLuma[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
       }
 
-      // 1. Frame-to-frame pixel motion diff
       let motionDiff = 0;
       if (prevLumaRef.current) {
         let sumDiff = 0;
@@ -286,7 +274,6 @@ export function LiveScannerView() {
       }
       prevLumaRef.current = currLuma;
 
-      // 2. 2D Discrete Laplacian sharpness inside central 70% page ROI
       let lapSum = 0;
       let lapCount = 0;
       const xStart = Math.floor(SAMPLE_W * 0.15);
@@ -309,13 +296,12 @@ export function LiveScannerView() {
         }
       }
       const sharpness = lapCount > 0 ? lapSum / lapCount : 0;
-
-      setLiveMotionDiff(Number(motionDiff.toFixed(1)));
-      setLiveSharpness(Number(sharpness.toFixed(1)));
+      const steady = motionDiff <= MOTION_STEADY_MAX;
+      const clear = sharpness >= MIN_SHARPNESS_SCORE;
+      setIsFrameClear(steady && clear);
 
       if (!autoCaptureEnabled || busyCapturingRef.current) return;
 
-      // 3. Anti-duplicate Page-Flip Lock: wait until teacher actually flips page
       if (waitingForFlipRef.current) {
         let diffFromLastCapture = 999;
         if (lastCapturedLumaRef.current) {
@@ -336,11 +322,7 @@ export function LiveScannerView() {
         return;
       }
 
-      // 4. Hold-Steady ~1.0 Second Timer
-      const isSteadyAndSharp =
-        motionDiff <= MOTION_STEADY_MAX && sharpness >= MIN_SHARPNESS_SCORE;
-
-      if (isSteadyAndSharp) {
+      if (steady && clear) {
         const now = performance.now();
         if (steadyStartRef.current === null) {
           steadyStartRef.current = now;
@@ -367,7 +349,7 @@ export function LiveScannerView() {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setIsScanningFile(true);
-    setOcrStatusBadge("Reading uploaded sheet via NVIDIA Vision OCR...");
+    setScanNotice("Reading answers from uploaded sheet...");
     try {
       for (const file of Array.from(files)) {
         const fd = new FormData();
@@ -386,56 +368,22 @@ export function LiveScannerView() {
             ]);
             setGreenFlashKey((k) => k + 1);
           }
-          applyVisionOcrOutput(data.ocr);
+          applyExtractedAnswers(data.ocr);
         }
       }
-      notify(`Processed ${files.length} uploaded file(s) via OpenCV + NVIDIA Vision OCR.`);
+      notify(`Added ${files.length} page(s).`);
     } finally {
       setIsScanningFile(false);
       e.target.value = "";
     }
   };
 
-  const handleLoadSampleBiseSheet = async (blurrySample = false) => {
-    setIsScanningFile(true);
-    setOcrStatusBadge("Extracting real exam sheet via NVIDIA Vision OCR...");
-    try {
-      const res = await fetch("/api/scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          examId: currentExam?.id,
-          loadSampleBise: true,
-          blurrySample,
-          pageNumber: scannedPages.length + 1,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.pages?.length) {
-          setScannedPages((prev) => [
-            ...prev,
-            ...data.pages.map((p: ScannedPageRecord, idx: number) => ({
-              ...p,
-              pageNumber: prev.length + idx + 1,
-            })),
-          ]);
-          setGreenFlashKey((k) => k + 1);
-        }
-        applyVisionOcrOutput(data.ocr);
-        notify(
-          data.ocr?.usedVisionApi
-            ? "Scanned real sheet & extracted answers via NVIDIA Vision OCR!"
-            : "Scanned real exam sheet via OpenCV quality gate."
-        );
-      }
-    } finally {
-      setIsScanningFile(false);
-    }
-  };
-
   const handleGradeSubmission = async () => {
     if (!currentExam) return;
+    if (!studentName.trim() || !rollNumber.trim()) {
+      notify("Please enter both the Student Name and Roll Number.");
+      return;
+    }
     setIsGrading(true);
     try {
       const answersPayload: Record<
@@ -462,27 +410,55 @@ export function LiveScannerView() {
           answers: answersPayload,
         }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        addSubmissionLocal(data.submission);
-        setSelectedReviewId(data.submission.id);
-        notify(
-          `Graded ${data.submission.studentName}: ${data.submission.totalAwarded}/${data.submission.totalMax} (${
-            data.submission.needsHumanReview
-              ? "Flagged <80% -> Needs Review"
-              : "AI Verified >=80%"
-          })`
-        );
-        setActiveSection("grading-review");
+      const data = await res.json();
+      if (!res.ok) {
+        notify(data.error || "Could not grade this paper. Please try again.");
+        return;
       }
+      addSubmissionLocal(data.submission);
+      setSelectedReviewId(data.submission.id);
+      setScannedPages([]);
+      setStudentName("");
+      setRollNumber("");
+      notify(
+        `Graded ${data.submission.studentName}: ${data.submission.totalAwarded}/${data.submission.totalMax} marks.`
+      );
+      setActiveSection("grading-review");
     } finally {
       setIsGrading(false);
     }
   };
 
+  if (exams.length === 0) {
+    return (
+      <div className="bg-light-surface-container-lowest border border-dashed border-light-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-4">
+        <div className="w-12 h-12 rounded-full bg-light-secondary-container text-light-primary flex items-center justify-center">
+          <FilePlus2 className="w-6 h-6" />
+        </div>
+        <div className="flex flex-col gap-1 max-w-md">
+          <h2 className="font-headline text-lg font-semibold text-light-on-surface">
+            Create an exam before scanning papers
+          </h2>
+          <p className="text-sm text-light-on-surface-variant">
+            ExamVision AI needs to know your questions and marking points so it can read
+            and grade each student&apos;s answer sheet accurately.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setActiveSection("create-exam")}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
+        >
+          <FilePlus2 className="w-4 h-4" />
+          <span>Create Your First Exam</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-      {/* Left 7 Cols: Continuous Camera Viewfinder + Stability/Sharpness HUD */}
+      {/* Left 7 Cols: Camera Viewfinder + Photo/PDF Upload */}
       <section className="lg:col-span-7 flex flex-col gap-4">
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -493,7 +469,7 @@ export function LiveScannerView() {
                 className="inline-flex items-center gap-2 px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
               >
                 <Camera className="w-4 h-4" />
-                <span>Start Rear Camera</span>
+                <span>Start Camera</span>
               </button>
             ) : (
               <button
@@ -516,7 +492,7 @@ export function LiveScannerView() {
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-light-outline-variant text-xs font-semibold hover:bg-light-surface-container-low"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{facingMode === "environment" ? "Rear Cam" : "Front Cam"}</span>
+              <span>{facingMode === "environment" ? "Rear Camera" : "Front Camera"}</span>
             </button>
           </div>
 
@@ -528,7 +504,7 @@ export function LiveScannerView() {
                 onChange={(e) => setAutoCaptureEnabled(e.target.checked)}
                 className="rounded text-light-primary"
               />
-              <span>Auto-Capture (~1s Steady)</span>
+              <span>Auto-Capture (~1s steady)</span>
             </label>
             <span className="px-3 py-1 rounded-full bg-sidebar text-white font-mono text-xs font-bold">
               Pages: {scannedPages.length}
@@ -536,7 +512,7 @@ export function LiveScannerView() {
           </div>
         </div>
 
-        {/* Camera Viewport with Green Capture Flash & Stability Progress Ring */}
+        {/* Camera Viewport */}
         <div className="relative rounded-md overflow-hidden bg-slate-950 aspect-[4/3] border-2 border-slate-800 shadow-md flex items-center justify-center">
           <video
             ref={videoRef}
@@ -545,18 +521,15 @@ export function LiveScannerView() {
             className={`w-full h-full object-cover ${cameraActive ? "block" : "hidden"}`}
           />
 
-          {/* Offscreen canvases for 160x120 motion/sharpness diff & full-res snapshot */}
           <canvas ref={analysisCanvasRef} className="hidden" />
           <canvas ref={captureCanvasRef} className="hidden" />
 
-          {/* Page Alignment Guides + Animated Laser */}
           {cameraActive && (
             <div className="pointer-events-none absolute inset-6 border-2 border-dashed border-sky-400/75 rounded-md">
               <div className="absolute left-0 right-0 h-0.5 bg-cyan-400/80 shadow-[0_0_10px_#22d3ee] animate-scan-laser" />
             </div>
           )}
 
-          {/* Green Capture Flash Overlay */}
           {greenFlashKey > 0 && (
             <div
               key={greenFlashKey}
@@ -568,21 +541,20 @@ export function LiveScannerView() {
             </div>
           )}
 
-          {/* Placeholder when camera is off */}
           {!cameraActive && (
             <div className="p-6 text-center max-w-md flex flex-col items-center gap-3 text-slate-300">
               <img
                 src="/logo-256.png"
-                alt="Scanner Lens"
+                alt="Scanner"
                 className="w-16 h-16 object-contain opacity-90"
               />
               <h3 className="font-headline text-base font-semibold text-white">
-                Continuous Page-Flip Auto-Scanner
+                Hands-Free Page Scanner
               </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Start the rear camera and hold each exam page steady for ~1 second.
-                Canvas frame-diff &amp; Laplacian sharpness checks auto-capture without
-                duplicates and wait for the next page flip.
+                Press <strong>Start Camera</strong> and hold each page steady inside the
+                frame for 1 second. It captures automatically, avoids duplicates, and waits
+                for you to flip to the next page.
               </p>
               {cameraError && (
                 <p className="text-xs text-amber-300 bg-amber-950/60 border border-amber-700/60 rounded px-3 py-2">
@@ -592,49 +564,29 @@ export function LiveScannerView() {
             </div>
           )}
 
-          {/* Live HUD Bottom Bar */}
           {cameraActive && (
             <div className="absolute bottom-3 left-3 right-3 bg-slate-950/85 backdrop-blur px-3.5 py-2.5 rounded-md border border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
-              <div className="flex items-center gap-3 font-mono">
-                <span>
-                  Motion:{" "}
-                  <strong
-                    className={
-                      liveMotionDiff <= MOTION_STEADY_MAX
-                        ? "text-emerald-400"
-                        : "text-amber-300"
-                    }
-                  >
-                    {liveMotionDiff}
-                  </strong>
-                </span>
-                <span>
-                  Sharpness:{" "}
-                  <strong
-                    className={
-                      liveSharpness >= MIN_SHARPNESS_SCORE
-                        ? "text-emerald-400"
-                        : "text-rose-400"
-                    }
-                  >
-                    {liveSharpness}
-                  </strong>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full ${
+                    isFrameClear ? "bg-emerald-400" : "bg-amber-400"
+                  }`}
+                />
+                <span className="font-semibold">
+                  {isFrameClear ? "Page steady & clear" : "Hold page steady in good light"}
                 </span>
               </div>
 
               <div className="flex items-center gap-2">
                 {scanPhase === "HOLDING_STEADY" && (
                   <span className="text-emerald-300 font-semibold">
-                    Holding Steady... {steadyProgress}%
+                    Capturing... {steadyProgress}%
                   </span>
                 )}
                 {scanPhase === "CAPTURED_WAIT_FLIP" && (
                   <span className="text-sky-300 font-semibold">
-                    ✓ Captured — Waiting for Page Flip...
+                    ✓ Captured — flip to next page
                   </span>
-                )}
-                {scanPhase === "WAITING_STEADY" && (
-                  <span className="text-slate-300">Align page &amp; hold steady</span>
                 )}
                 <button
                   type="button"
@@ -648,11 +600,19 @@ export function LiveScannerView() {
           )}
         </div>
 
-        {/* Fallback Manual Image/PDF Upload + 1-Click Pakistani BISE Sample Sheets */}
+        {/* Upload Photo or PDF */}
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-semibold text-light-on-surface">
+              Prefer uploading existing scans?
+            </span>
+            <span className="text-[11px] text-light-on-surface-variant">
+              Select clear photos (JPG/PNG) or a PDF of the student&apos;s answer sheet.
+            </span>
+          </div>
           <label className="inline-flex items-center gap-2 px-4 py-2 rounded border border-light-primary text-light-primary hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold cursor-pointer">
             <FileUp className="w-4 h-4" />
-            <span>{isScanningFile ? "Scanning..." : "Upload Image / PDF Fallback"}</span>
+            <span>{isScanningFile ? "Reading pages..." : "Upload Photo / PDF"}</span>
             <input
               type="file"
               accept="image/*,.pdf,application/pdf"
@@ -661,27 +621,6 @@ export function LiveScannerView() {
               className="hidden"
             />
           </label>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isScanningFile}
-              onClick={() => handleLoadSampleBiseSheet(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-light-secondary-container text-light-primary hover:bg-blue-100 text-xs font-semibold"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Demo: Crisp Pakistani BISE Sheet</span>
-            </button>
-            <button
-              type="button"
-              disabled={isScanningFile}
-              onClick={() => handleLoadSampleBiseSheet(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-light-amber-container text-light-on-amber-container hover:opacity-90 text-xs font-semibold"
-            >
-              <Flag className="w-3.5 h-3.5" />
-              <span>Demo: Blurry Sheet (&lt;80% Gate)</span>
-            </button>
-          </div>
         </div>
 
         {/* Captured Pages Strip */}
@@ -689,7 +628,7 @@ export function LiveScannerView() {
           <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-                Captured &amp; OpenCV-Warped Pages ({scannedPages.length})
+                Scanned Pages ({scannedPages.length})
               </h4>
               <button
                 type="button"
@@ -697,7 +636,7 @@ export function LiveScannerView() {
                 className="text-xs text-light-error font-semibold hover:underline inline-flex items-center gap-1"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear Batch</span>
+                <span>Clear Pages</span>
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -714,13 +653,13 @@ export function LiveScannerView() {
                   <div className="flex items-center justify-between text-[11px] font-semibold">
                     <span>Page #{pg.pageNumber}</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded font-mono ${
+                      className={`px-1.5 py-0.5 rounded ${
                         pg.needsHumanReview
                           ? "bg-light-amber-container text-light-on-amber-container"
                           : "bg-light-emerald-container text-light-on-emerald-container"
                       }`}
                     >
-                      {Math.round(pg.confidence * 100)}%
+                      {pg.needsHumanReview ? "Check clarity" : "Clear"}
                     </span>
                   </div>
                 </div>
@@ -730,21 +669,21 @@ export function LiveScannerView() {
         )}
       </section>
 
-      {/* Right 5 Cols: Target Exam, Candidate Info & Extracted OCR Submission */}
+      {/* Right 5 Cols: Exam, Student Info & Extracted Answers */}
       <section className="lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4 h-fit">
         <div className="flex flex-col gap-1 border-b border-light-outline-variant pb-3">
           <h3 className="text-base font-semibold text-light-on-surface">
-            Run AI Grading Pipeline (`/api/grade`)
+            Student Details &amp; Answers
           </h3>
           <p className="text-xs text-light-on-surface-variant">
-            Routes MCQ, Fill-in-the-blank, Short Answer, and Symbolic Math responses
-            through our FastAPI OpenCV/Sentence-Transformer/SymPy service.
+            Choose the exam, enter the student&apos;s name and roll number, and review the
+            extracted answers before grading.
           </p>
         </div>
 
         <div className="flex flex-col gap-1">
           <label className="text-xs font-semibold text-light-on-surface-variant">
-            Target Exam Blueprint
+            Exam
           </label>
           <select
             value={currentExam?.id || ""}
@@ -753,7 +692,7 @@ export function LiveScannerView() {
           >
             {exams.map((ex) => (
               <option key={ex.id} value={ex.id}>
-                {ex.title} ({ex.totalMarks} pts)
+                {ex.title} ({ex.totalMarks} marks)
               </option>
             ))}
           </select>
@@ -768,6 +707,7 @@ export function LiveScannerView() {
               type="text"
               value={studentName}
               onChange={(e) => setStudentName(e.target.value)}
+              placeholder="e.g. Ali Hassan"
               className="px-3 py-1.5 rounded border border-light-outline-variant text-sm"
             />
           </div>
@@ -779,18 +719,19 @@ export function LiveScannerView() {
               type="text"
               value={rollNumber}
               onChange={(e) => setRollNumber(e.target.value)}
+              placeholder="e.g. R-1042"
               className="px-3 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
             />
           </div>
         </div>
 
-        {/* Extracted NVIDIA Vision OCR Responses per Question */}
-        {ocrStatusBadge && (
+        {scanNotice && (
           <div className="px-3 py-2 rounded bg-light-secondary-container text-light-primary text-xs font-semibold flex items-center gap-2">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{ocrStatusBadge}</span>
+            <span>{scanNotice}</span>
           </div>
         )}
+
         <div className="flex flex-col gap-3 max-h-[380px] overflow-y-auto pr-1">
           {currentExam?.questions.map((q) => (
             <div
@@ -799,25 +740,12 @@ export function LiveScannerView() {
             >
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span>
-                  Q{q.number} · {q.type}
+                  Q{q.number} · {QUESTION_TYPE_LABELS[q.type]}
                 </span>
-                <div className="flex items-center gap-2">
-                  {answerOcrConf[q.id] !== undefined && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                        answerOcrConf[q.id] < 0.8
-                          ? "bg-light-amber-container text-light-on-amber-container"
-                          : "bg-light-emerald-container text-light-on-emerald-container"
-                      }`}
-                    >
-                      OCR {Math.round(answerOcrConf[q.id] * 100)}%
-                    </span>
-                  )}
-                  <span className="font-mono text-light-primary">{q.maxMarks} pts</span>
-                </div>
+                <span className="font-mono text-light-primary">{q.maxMarks} marks</span>
               </div>
               <p className="text-xs text-light-on-surface-variant line-clamp-2">
-                {q.prompt}
+                {q.prompt || "No question text entered"}
               </p>
               {q.type === "MCQ" ? (
                 <select
@@ -827,12 +755,12 @@ export function LiveScannerView() {
                   }
                   className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs font-semibold bg-white"
                 >
-                  <option value="">-- Waiting for Vision OCR / Select --</option>
-                  <option value="A">Bubbled: A</option>
-                  <option value="B">Bubbled: B</option>
-                  <option value="C">Bubbled: C</option>
-                  <option value="D">Bubbled: D</option>
-                  <option value="AMBIGUOUS">Double-Bubbled / Ambiguous (&lt;80%)</option>
+                  <option value="">-- Select student&apos;s marked option --</option>
+                  <option value="A">Option A</option>
+                  <option value="B">Option B</option>
+                  <option value="C">Option C</option>
+                  <option value="D">Option D</option>
+                  <option value="AMBIGUOUS">Unclear / Multiple options marked</option>
                 </select>
               ) : (
                 <textarea
@@ -841,7 +769,7 @@ export function LiveScannerView() {
                   onChange={(e) =>
                     setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                   }
-                  placeholder="Scan a handwritten sheet to auto-extract via NVIDIA Vision OCR..."
+                  placeholder="Scan a page to fill automatically, or type the student's answer..."
                   className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white font-body"
                 />
               )}
@@ -856,11 +784,11 @@ export function LiveScannerView() {
           className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded bg-light-primary text-white hover:bg-light-primary-container font-semibold text-sm shadow-sm disabled:opacity-60"
         >
           {isGrading ? (
-            <span>Grading via FastAPI ML Pipeline...</span>
+            <span>Grading paper...</span>
           ) : (
             <>
               <Send className="w-4 h-4" />
-              <span>Grade Paper &amp; Route Confidence &lt; 80%</span>
+              <span>Grade Paper</span>
             </>
           )}
         </button>
@@ -868,8 +796,8 @@ export function LiveScannerView() {
         <div className="flex items-center gap-2 text-[11px] text-light-on-surface-variant bg-light-surface-container-low p-2.5 rounded">
           <CheckCircle2 className="w-4 h-4 text-light-emerald shrink-0" />
           <span>
-            Items with confidence &lt; 80% automatically open in the{" "}
-            <strong>Needs Review</strong> queue.
+            Any answer that looks unclear or borderline will be highlighted for your
+            review before finalizing.
           </span>
         </div>
       </section>

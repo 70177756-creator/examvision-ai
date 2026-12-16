@@ -15,16 +15,27 @@ import {
   StudentSubmission,
 } from "@/types/exam";
 
-export async function fetchAllExamsFromDb(): Promise<Exam[]> {
+// All queries are scoped to the signed-in teacher: a teacher only ever sees
+// the exams they created and the papers graded for those exams.
+
+export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
   const { db } = await getDbConnection();
   if (!db) {
-    return getInMemoryStore().exams;
+    const mem = getInMemoryStore();
+    return mem.exams.filter((e) => mem.examOwners[e.id] === userId);
   }
 
-  const examRows = await db.select().from(exams).orderBy(desc(exams.createdAt));
+  const examRows = await db
+    .select()
+    .from(exams)
+    .where(eq(exams.createdBy, userId))
+    .orderBy(desc(exams.createdAt));
+  if (examRows.length === 0) return [];
+
   const questionRows = await db
     .select()
     .from(questions)
+    .where(inArray(questions.examId, examRows.map((e) => e.id)))
     .orderBy(asc(questions.questionNumber));
 
   const qByExam = new Map<string, ExamQuestion[]>();
@@ -58,34 +69,48 @@ export async function fetchAllExamsFromDb(): Promise<Exam[]> {
   }));
 }
 
-export async function fetchExamByIdFromDb(examId: string): Promise<Exam | null> {
-  const all = await fetchAllExamsFromDb();
+export async function fetchExamByIdFromDb(
+  examId: string,
+  userId: string
+): Promise<Exam | null> {
+  const all = await fetchAllExamsFromDb(userId);
   return all.find((e) => e.id === examId) ?? null;
 }
 
-export async function fetchAllSubmissionsFromDb(): Promise<StudentSubmission[]> {
+export async function fetchAllSubmissionsFromDb(userId: string): Promise<StudentSubmission[]> {
   const { db } = await getDbConnection();
   if (!db) {
-    return getInMemoryStore().submissions;
+    const mem = getInMemoryStore();
+    return mem.submissions.filter((s) => mem.examOwners[s.examId] === userId);
   }
+
+  const ownedExamIds = (
+    await db.select({ id: exams.id }).from(exams).where(eq(exams.createdBy, userId))
+  ).map((r) => r.id);
+  if (ownedExamIds.length === 0) return [];
 
   const subRows = await db
     .select()
     .from(submissions)
+    .where(inArray(submissions.examId, ownedExamIds))
     .orderBy(desc(submissions.createdAt));
-  const gaRows = await db.select().from(gradedAnswers);
-  const qRows = await db.select().from(questions);
+  if (subRows.length === 0) return [];
+
+  const gaRows = await db
+    .select()
+    .from(gradedAnswers)
+    .where(inArray(gradedAnswers.submissionId, subRows.map((s) => s.id)));
+  const qRows = await db
+    .select()
+    .from(questions)
+    .where(inArray(questions.examId, ownedExamIds));
 
   const qMetaMap = new Map(qRows.map((q) => [q.id, q]));
   const gaBySub = new Map<string, GradedQuestionResult[]>();
 
   for (const ga of gaRows) {
     const qMeta = qMetaMap.get(ga.questionId);
-    const ev = ga.rubricEvidence || {
-      criteriaResults: [],
-      feedback: "",
-      gradingEngine: "PostgreSQL Record",
-    };
+    const ev = ga.rubricEvidence || { criteriaResults: [], feedback: "", gradingEngine: "" };
     const list = gaBySub.get(ga.submissionId) || [];
     list.push({
       questionId: ga.questionId,
@@ -101,7 +126,7 @@ export async function fetchAllSubmissionsFromDb(): Promise<StudentSubmission[]> 
       teacherOverridden: ga.teacherOverridden,
       criteriaResults: ev.criteriaResults || [],
       feedback: ev.feedback || "",
-      gradingEngine: ev.gradingEngine || "ExamVision AI",
+      gradingEngine: ev.gradingEngine || "",
     });
     gaBySub.set(ga.submissionId, list);
   }
@@ -114,9 +139,7 @@ export async function fetchAllSubmissionsFromDb(): Promise<StudentSubmission[]> 
       sr.maxTotalMarks > 0
         ? sr.maxTotalMarks
         : qResults.reduce((acc, q) => acc + q.maxMarks, 0);
-    const pct = Number(
-      ((sr.totalMarks / Math.max(1, maxTotal)) * 100).toFixed(1)
-    );
+    const pct = Number(((sr.totalMarks / Math.max(1, maxTotal)) * 100).toFixed(1));
     const anyFlagged =
       sr.status === "needs_review" ||
       (sr.status !== "teacher_approved" && qResults.some((q) => q.needsHumanReview));
@@ -145,35 +168,30 @@ export async function fetchAllSubmissionsFromDb(): Promise<StudentSubmission[]> 
 }
 
 export async function fetchSubmissionByIdFromDb(
-  submissionId: string
+  submissionId: string,
+  userId: string
 ): Promise<StudentSubmission | null> {
-  const all = await fetchAllSubmissionsFromDb();
+  const all = await fetchAllSubmissionsFromDb(userId);
   return all.find((s) => s.id === submissionId) ?? null;
 }
 
-export async function upsertExamInDb(
-  exam: Exam,
-  createdByUserId: string
-): Promise<Exam> {
+export async function upsertExamInDb(exam: Exam, userId: string): Promise<Exam> {
   const { db } = await getDbConnection();
   if (!db) {
     const mem = getInMemoryStore();
+    const owner = mem.examOwners[exam.id];
+    if (owner && owner !== userId) throw new Error("FORBIDDEN");
     const idx = mem.exams.findIndex((e) => e.id === exam.id);
-    if (idx >= 0) {
-      mem.exams[idx] = exam;
-    } else {
-      mem.exams.unshift(exam);
-    }
+    if (idx >= 0) mem.exams[idx] = exam;
+    else mem.exams.unshift(exam);
+    mem.examOwners[exam.id] = userId;
     return exam;
   }
 
-  const existing = await db
-    .select()
-    .from(exams)
-    .where(eq(exams.id, exam.id))
-    .limit(1);
+  const existing = await db.select().from(exams).where(eq(exams.id, exam.id)).limit(1);
 
   if (existing.length > 0) {
+    if (existing[0].createdBy !== userId) throw new Error("FORBIDDEN");
     await db
       .update(exams)
       .set({
@@ -192,7 +210,7 @@ export async function upsertExamInDb(
       gradeLevel: exam.gradeLevel,
       term: exam.term,
       totalMarks: exam.totalMarks,
-      createdBy: createdByUserId,
+      createdBy: userId,
       createdAt: new Date(),
     });
   }
@@ -201,12 +219,7 @@ export async function upsertExamInDb(
   if (incomingIds.length > 0) {
     await db
       .delete(questions)
-      .where(
-        and(
-          eq(questions.examId, exam.id),
-          notInArray(questions.id, incomingIds)
-        )
-      );
+      .where(and(eq(questions.examId, exam.id), notInArray(questions.id, incomingIds)));
   } else {
     await db.delete(questions).where(eq(questions.examId, exam.id));
   }
@@ -216,7 +229,7 @@ export async function upsertExamInDb(
       ? await db
           .select({ id: questions.id })
           .from(questions)
-          .where(inArray(questions.id, incomingIds))
+          .where(and(eq(questions.examId, exam.id), inArray(questions.id, incomingIds)))
       : [];
   const existingQSet = new Set(currentQs.map((q) => q.id));
 
@@ -253,22 +266,25 @@ export async function upsertExamInDb(
     }
   }
 
-  return (await fetchExamByIdFromDb(exam.id)) ?? exam;
+  return (await fetchExamByIdFromDb(exam.id, userId)) ?? exam;
 }
 
-export async function deleteExamFromDb(examId: string): Promise<void> {
+export async function deleteExamFromDb(examId: string, userId: string): Promise<void> {
   const { db } = await getDbConnection();
   if (!db) {
     const mem = getInMemoryStore();
+    if (mem.examOwners[examId] !== userId) return;
     mem.exams = mem.exams.filter((e) => e.id !== examId);
     mem.submissions = mem.submissions.filter((s) => s.examId !== examId);
+    delete mem.examOwners[examId];
     return;
   }
-  await db.delete(exams).where(eq(exams.id, examId));
+  await db.delete(exams).where(and(eq(exams.id, examId), eq(exams.createdBy, userId)));
 }
 
 export async function insertSubmissionInDb(
-  sub: StudentSubmission
+  sub: StudentSubmission,
+  userId: string
 ): Promise<StudentSubmission> {
   const { db } = await getDbConnection();
   if (!db) {
@@ -290,9 +306,7 @@ export async function insertSubmissionInDb(
   });
 
   const primaryImageUrl =
-    sub.scannedPages[0]?.warpedDataUrl ||
-    sub.scannedPages[0]?.previewDataUrl ||
-    null;
+    sub.scannedPages[0]?.warpedDataUrl || sub.scannedPages[0]?.previewDataUrl || null;
 
   if (sub.questionResults.length > 0) {
     await db.insert(gradedAnswers).values(
@@ -316,19 +330,22 @@ export async function insertSubmissionInDb(
     );
   }
 
-  return (await fetchSubmissionByIdFromDb(sub.id)) ?? sub;
+  return (await fetchSubmissionByIdFromDb(sub.id, userId)) ?? sub;
 }
 
 export async function updateSubmissionInDb(
-  sub: StudentSubmission
-): Promise<StudentSubmission> {
+  sub: StudentSubmission,
+  userId: string
+): Promise<StudentSubmission | null> {
+  // Ownership check: the paper must belong to one of this teacher's exams
+  const owned = await fetchSubmissionByIdFromDb(sub.id, userId);
+  if (!owned) return null;
+
   const { db } = await getDbConnection();
   if (!db) {
     const mem = getInMemoryStore();
     const idx = mem.submissions.findIndex((s) => s.id === sub.id);
-    if (idx >= 0) {
-      mem.submissions[idx] = sub;
-    }
+    if (idx >= 0) mem.submissions[idx] = sub;
     return sub;
   }
 
@@ -345,7 +362,6 @@ export async function updateSubmissionInDb(
     .where(eq(submissions.id, sub.id));
 
   for (const qr of sub.questionResults) {
-    const gaId = `ga-${sub.id}-${qr.questionId}`;
     await db
       .update(gradedAnswers)
       .set({
@@ -361,8 +377,8 @@ export async function updateSubmissionInDb(
         needsReview: qr.needsHumanReview,
         teacherOverridden: Boolean(qr.teacherOverridden),
       })
-      .where(eq(gradedAnswers.id, gaId));
+      .where(eq(gradedAnswers.id, `ga-${sub.id}-${qr.questionId}`));
   }
 
-  return (await fetchSubmissionByIdFromDb(sub.id)) ?? sub;
+  return (await fetchSubmissionByIdFromDb(sub.id, userId)) ?? sub;
 }

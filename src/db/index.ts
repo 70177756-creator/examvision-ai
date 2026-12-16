@@ -1,12 +1,10 @@
 import path from "path";
 import fs from "fs";
-import bcrypt from "bcryptjs";
 import { neon } from "@neondatabase/serverless";
 import { drizzle as drizzleNeon, NeonHttpDatabase } from "drizzle-orm/neon-http";
 import { drizzle as drizzlePglite, PgliteDatabase } from "drizzle-orm/pglite";
-import { count } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { INITIAL_EXAMS, INITIAL_SUBMISSIONS } from "@/lib/seedData";
 
 export type DrizzleDB = NeonHttpDatabase<typeof schema> | PgliteDatabase<typeof schema>;
 
@@ -150,7 +148,7 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
         for (const stmt of DDL_STATEMENTS) {
           await sqlClient.query(stmt);
         }
-        await seedInitialPostgresDataIfEmpty(db);
+        await removeLegacyDemoData(db);
       })();
 
       await bootstrapPromise;
@@ -205,7 +203,7 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
       for (const stmt of DDL_STATEMENTS) {
         await client.exec(stmt);
       }
-      await seedInitialPostgresDataIfEmpty(db);
+      await removeLegacyDemoData(db);
     })();
 
     await globalForDb.__examVisionBootstrapped;
@@ -220,107 +218,12 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
   }
 }
 
-async function seedInitialPostgresDataIfEmpty(db: DrizzleDB): Promise<void> {
-  const existingUsers = await db.select({ value: count() }).from(schema.users);
-  if ((existingUsers[0]?.value ?? 0) > 0) {
-    return;
-  }
+const LEGACY_DEMO_EXAM_IDS = ["exam-fsc-phy-midterm", "exam-ap-calc-midterm", "exam-chem-stoich"];
+const LEGACY_DEMO_USER_IDS = ["usr-maya-lin", "usr-bise-admin"];
 
-  const teacherHash = await bcrypt.hash("Teacher@2026", 10);
-  const adminHash = await bcrypt.hash("Admin@2026", 10);
-
-  const teacherId = "usr-maya-lin";
-  const adminId = "usr-bise-admin";
-
-  await db.insert(schema.users).values([
-    {
-      id: teacherId,
-      name: "Dr. Maya Lin",
-      email: "maya.lin@examvision.edu.pk",
-      passwordHash: teacherHash,
-      role: "teacher",
-      department: "AP & BISE STEM Dept",
-    },
-    {
-      id: adminId,
-      name: "Prof. Tariq Mehmood",
-      email: "admin@examvision.edu.pk",
-      passwordHash: adminHash,
-      role: "admin",
-      department: "Controller of Examinations",
-    },
-  ]);
-
-  for (const ex of INITIAL_EXAMS) {
-    await db.insert(schema.exams).values({
-      id: ex.id,
-      title: ex.title,
-      subject: ex.subject,
-      gradeLevel: ex.gradeLevel,
-      term: ex.term,
-      totalMarks: ex.totalMarks,
-      createdBy: teacherId,
-      createdAt: new Date(ex.createdAt),
-    });
-
-    if (ex.questions.length > 0) {
-      await db.insert(schema.questions).values(
-        ex.questions.map((q) => ({
-          id: q.id,
-          examId: ex.id,
-          questionNumber: q.number,
-          type: q.type,
-          prompt: q.prompt,
-          maxMarks: q.maxMarks,
-          rubricCriteria: {
-            criteria: q.rubricCriteria,
-            mcqOptions: q.mcqOptions,
-            correctOption: q.correctOption,
-            acceptedBlanks: q.acceptedBlanks,
-          },
-          referenceAnswer: q.referenceAnswer,
-        }))
-      );
-    }
-  }
-
-  for (const sub of INITIAL_SUBMISSIONS) {
-    await db.insert(schema.submissions).values({
-      id: sub.id,
-      examId: sub.examId,
-      studentName: sub.studentName,
-      studentRollNo: sub.rollNumber,
-      status: sub.reviewStatus,
-      totalMarks: sub.totalAwarded,
-      maxTotalMarks: sub.totalMax,
-      overallConfidence: sub.overallConfidence,
-      scannedPages: sub.scannedPages,
-      createdAt: new Date(sub.submittedAt),
-    });
-
-    const firstImg =
-      sub.scannedPages[0]?.warpedDataUrl || sub.scannedPages[0]?.previewDataUrl || null;
-
-    if (sub.questionResults.length > 0) {
-      await db.insert(schema.gradedAnswers).values(
-        sub.questionResults.map((qr) => ({
-          id: `ga-${sub.id}-${qr.questionId}`,
-          submissionId: sub.id,
-          questionId: qr.questionId,
-          imageUrl: firstImg,
-          ocrText: qr.extractedText,
-          rubricEvidence: {
-            criteriaResults: qr.criteriaResults,
-            feedback: qr.feedback,
-            gradingEngine: qr.gradingEngine,
-            selectedOption: qr.selectedOption,
-          },
-          awardedMarks: qr.awardedMarks,
-          confidenceScore: qr.confidence,
-          needsReview: qr.needsHumanReview,
-          teacherOverridden: Boolean(qr.teacherOverridden),
-        }))
-      );
-    }
-  }
+/** Removes the sample exams/papers/accounts that earlier builds pre-loaded. Safe to run repeatedly. */
+async function removeLegacyDemoData(db: DrizzleDB): Promise<void> {
+  await db.delete(schema.exams).where(inArray(schema.exams.id, LEGACY_DEMO_EXAM_IDS));
+  await db.delete(schema.exams).where(inArray(schema.exams.createdBy, LEGACY_DEMO_USER_IDS));
+  await db.delete(schema.users).where(inArray(schema.users.id, LEGACY_DEMO_USER_IDS));
 }

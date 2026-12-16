@@ -3,9 +3,11 @@
 import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BarChart3,
   Download,
   FileSpreadsheet,
   FileText,
+  ScanLine,
   TrendingUp,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
@@ -15,9 +17,11 @@ import {
   downloadClassSummaryPDF,
   downloadStudentMarksheetPDF,
 } from "@/lib/exportUtils";
+import { QUESTION_TYPE_LABELS } from "@/lib/labels";
+import { QuestionType } from "@/types/exam";
 
 export function AnalyticsExportView() {
-  const { exams, submissions, notify } = useExamVision();
+  const { exams, submissions, setActiveSection, notify } = useExamVision();
   const [selectedExamFilter, setSelectedExamFilter] = useState<string>("all");
 
   const filteredSubs = useMemo(
@@ -33,7 +37,6 @@ export function AnalyticsExportView() {
       ? exams[0]
       : exams.find((e) => e.id === selectedExamFilter) || exams[0];
 
-  // Real-time descriptive statistics
   const stats = useMemo(() => {
     if (filteredSubs.length === 0) {
       return { avg: 0, median: 0, highest: 0, passRate: 0 };
@@ -48,14 +51,13 @@ export function AnalyticsExportView() {
     return { avg, median, highest, passRate };
   }, [filteredSubs]);
 
-  // Score Distribution Histogram Bins
   const distributionBins = useMemo(() => {
     const bins = [
       { label: "90–100% (A+)", min: 90, max: 100.1, count: 0, color: "bg-emerald-600" },
       { label: "80–89% (A)", min: 80, max: 90, count: 0, color: "bg-light-primary" },
       { label: "70–79% (B)", min: 70, max: 80, count: 0, color: "bg-sky-500" },
       { label: "60–69% (C)", min: 60, max: 70, count: 0, color: "bg-amber-500" },
-      { label: "< 60% (D/F)", min: -1, max: 60, count: 0, color: "bg-rose-600" },
+      { label: "Below 60% (D/F)", min: -1, max: 60, count: 0, color: "bg-rose-600" },
     ];
     for (const s of filteredSubs) {
       const b = bins.find((bin) => s.percentage >= bin.min && s.percentage < bin.max);
@@ -68,7 +70,6 @@ export function AnalyticsExportView() {
     }));
   }, [filteredSubs]);
 
-  // Difficult Questions Analysis (ranked lowest mean accuracy -> highest)
   const difficultQuestions = useMemo(() => {
     const map = new Map<
       string,
@@ -76,11 +77,10 @@ export function AnalyticsExportView() {
         key: string;
         examTitle: string;
         qNum: number;
-        type: string;
+        type: QuestionType;
         prompt: string;
         attempts: number;
         totalRatio: number;
-        flaggedCount: number;
         missedCriteriaCounts: Record<string, number>;
       }
     >();
@@ -91,18 +91,16 @@ export function AnalyticsExportView() {
         const key = `${sub.examId}_${qr.questionId}`;
         const entry = map.get(key) || {
           key,
-          examTitle: ex?.title ?? sub.examId,
+          examTitle: ex?.title ?? "Exam",
           qNum: qr.questionNumber,
           type: qr.questionType,
           prompt: qr.prompt,
           attempts: 0,
           totalRatio: 0,
-          flaggedCount: 0,
           missedCriteriaCounts: {},
         };
         entry.attempts += 1;
         entry.totalRatio += qr.awardedMarks / Math.max(1, qr.maxMarks);
-        if (qr.needsHumanReview) entry.flaggedCount += 1;
         for (const c of qr.criteriaResults) {
           if (!c.satisfied) {
             entry.missedCriteriaCounts[c.description] =
@@ -128,20 +126,49 @@ export function AnalyticsExportView() {
       .sort((a, b) => a.avgAccuracy - b.avgAccuracy);
   }, [exams, filteredSubs]);
 
+  if (submissions.length === 0) {
+    return (
+      <div className="bg-light-surface-container-lowest border border-dashed border-light-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-4">
+        <div className="w-12 h-12 rounded-full bg-light-secondary-container text-light-primary flex items-center justify-center">
+          <BarChart3 className="w-6 h-6" />
+        </div>
+        <div className="flex flex-col gap-1 max-w-md">
+          <h2 className="font-headline text-lg font-semibold text-light-on-surface">
+            Class analytics &amp; exports will appear here
+          </h2>
+          <p className="text-sm text-light-on-surface-variant">
+            Grade at least one student paper to unlock score distributions, difficult
+            question insights, PDF marksheets, and Excel class result sheets.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            setActiveSection(exams.length === 0 ? "create-exam" : "live-scanner")
+          }
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
+        >
+          <ScanLine className="w-4 h-4" />
+          <span>{exams.length === 0 ? "Create an Exam First" : "Scan Student Papers"}</span>
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-6">
       {/* Filter & Export Action Bar */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <label className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-            Exam Cohort:
+            Exam:
           </label>
           <select
             value={selectedExamFilter}
             onChange={(e) => setSelectedExamFilter(e.target.value)}
             className="px-3 py-2 rounded border border-light-outline-variant text-sm font-semibold bg-light-surface-container-low"
           >
-            <option value="all">All Exams Combined ({submissions.length} papers)</option>
+            <option value="all">All Exams ({submissions.length} papers)</option>
             {exams.map((ex) => (
               <option key={ex.id} value={ex.id}>
                 {ex.title}
@@ -156,16 +183,14 @@ export function AnalyticsExportView() {
               type="button"
               onClick={async () => {
                 const cohort =
-                  selectedExamFilter === "all"
-                    ? submissions
-                    : filteredSubs;
+                  selectedExamFilter === "all" ? submissions : filteredSubs;
                 await downloadClassSummaryPDF(activeExamObj, cohort);
-                notify("Exported branded PDF Class Gazette with logo.png.");
+                notify("Downloaded Class Result Sheet (PDF).");
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded border border-light-primary text-light-primary hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold"
             >
               <FileText className="w-4 h-4" />
-              <span>Export Class Gazette (PDF)</span>
+              <span>Class Result Sheet (PDF)</span>
             </button>
           )}
 
@@ -173,23 +198,23 @@ export function AnalyticsExportView() {
             type="button"
             onClick={async () => {
               await downloadClassResultsExcel(exams, submissions, selectedExamFilter);
-              notify("Downloaded Excel (.xlsx) Class Result Sheet!");
+              notify("Downloaded Excel (.xlsx) Class Result Sheet.");
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-emerald text-white hover:opacity-95 text-xs sm:text-sm font-semibold shadow-sm"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>Export Excel Result Sheet (.xlsx)</span>
+            <span>Export Excel (.xlsx)</span>
           </button>
         </div>
       </section>
 
-      {/* Real-time KPI Row */}
+      {/* Summary Statistics */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: "Class Mean Score", value: `${stats.avg.toFixed(1)}%` },
+          { label: "Class Average", value: `${stats.avg.toFixed(1)}%` },
           { label: "Median Score", value: `${stats.median.toFixed(1)}%` },
           { label: "Highest Score", value: `${stats.highest.toFixed(1)}%` },
-          { label: "Pass Rate (>=50%)", value: `${stats.passRate.toFixed(0)}%` },
+          { label: "Pass Rate (≥ 50%)", value: `${stats.passRate.toFixed(0)}%` },
         ].map((kpi) => (
           <div
             key={kpi.label}
@@ -205,17 +230,16 @@ export function AnalyticsExportView() {
         ))}
       </section>
 
-      {/* Score Distribution Chart & Difficult Questions Side-by-Side */}
+      {/* Score Distribution & Difficult Questions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Score Distribution Bar Chart */}
         <section className="lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4">
           <div className="flex items-center justify-between">
             <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-light-primary" />
-              <span>Score Distribution Chart</span>
+              <span>Score Distribution</span>
             </h3>
             <span className="text-xs text-light-on-surface-variant">
-              n = {filteredSubs.length}
+              {filteredSubs.length} {filteredSubs.length === 1 ? "student" : "students"}
             </span>
           </div>
 
@@ -224,7 +248,7 @@ export function AnalyticsExportView() {
               <div key={bin.label} className="flex flex-col gap-1">
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span>{bin.label}</span>
-                  <span className="font-mono">{bin.count} students</span>
+                  <span className="font-mono">{bin.count}</span>
                 </div>
                 <div className="w-full h-3.5 rounded-full bg-light-surface-container overflow-hidden">
                   <div
@@ -237,11 +261,10 @@ export function AnalyticsExportView() {
           </div>
         </section>
 
-        {/* Difficult Questions Leaderboard */}
         <section className="lg:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
           <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-light-amber" />
-            <span>Most Difficult Questions &amp; Missed Rubric Criteria</span>
+            <span>Hardest Questions &amp; Most Missed Points</span>
           </h3>
 
           <div className="overflow-x-auto">
@@ -249,8 +272,8 @@ export function AnalyticsExportView() {
               <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
                 <tr>
                   <th className="px-3 py-2.5 font-semibold">Question</th>
-                  <th className="px-3 py-2.5 font-semibold">Avg Accuracy</th>
-                  <th className="px-3 py-2.5 font-semibold">Most Missed Rubric Criterion</th>
+                  <th className="px-3 py-2.5 font-semibold">Average Score</th>
+                  <th className="px-3 py-2.5 font-semibold">Most Missed Point</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-light-outline-variant">
@@ -258,7 +281,7 @@ export function AnalyticsExportView() {
                   <tr key={dq.key} className="hover:bg-light-surface-container-low">
                     <td className="px-3 py-2.5">
                       <div className="font-semibold text-light-on-surface">
-                        Q{dq.qNum} ({dq.type}) · {dq.examTitle}
+                        Q{dq.qNum} ({QUESTION_TYPE_LABELS[dq.type]}) · {dq.examTitle}
                       </div>
                       <div className="text-light-on-surface-variant line-clamp-1">
                         {dq.prompt}
@@ -286,22 +309,22 @@ export function AnalyticsExportView() {
         </section>
       </div>
 
-      {/* Student Marksheets Table with Individual Branded PDF Download */}
+      {/* Individual Student Marksheets Table */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-x-auto shadow-sm">
         <div className="px-5 py-3.5 border-b border-light-outline-variant flex items-center justify-between">
           <h3 className="text-base font-semibold text-light-on-surface">
-            Individual Student Marksheets (Branded PDF with `logo.png`)
+            Student Marksheets
           </h3>
         </div>
         <table className="w-full text-left border-collapse min-w-[680px]">
           <thead className="bg-light-surface-container-low border-b border-light-outline-variant text-xs font-semibold text-light-on-surface-variant">
             <tr>
               <th className="px-4 py-3">Roll Number</th>
-              <th className="px-4 py-3">Candidate Name</th>
+              <th className="px-4 py-3">Student Name</th>
               <th className="px-4 py-3">Exam</th>
               <th className="px-4 py-3">Score</th>
               <th className="px-4 py-3">Grade</th>
-              <th className="px-4 py-3 text-right">Marksheet PDF</th>
+              <th className="px-4 py-3 text-right">Marksheet</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-light-outline-variant text-sm">
@@ -314,7 +337,7 @@ export function AnalyticsExportView() {
                   </td>
                   <td className="px-4 py-3 font-semibold">{sub.studentName}</td>
                   <td className="px-4 py-3 text-light-on-surface-variant">
-                    {ex?.title ?? sub.examId}
+                    {ex?.title ?? "Exam"}
                   </td>
                   <td className="px-4 py-3 font-mono font-semibold">
                     {sub.totalAwarded.toFixed(1)} / {sub.totalMax.toFixed(1)} (

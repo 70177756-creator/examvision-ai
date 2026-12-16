@@ -6,12 +6,14 @@ import {
   Download,
   Flag,
   RefreshCw,
+  ScanLine,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
 import { GradedQuestionResult, StudentSubmission } from "@/types/exam";
 import { downloadStudentMarksheetPDF } from "@/lib/exportUtils";
+import { describePageIssues, QUESTION_TYPE_LABELS } from "@/lib/labels";
 
 type ReviewTab = "needs_review" | "all" | "verified";
 
@@ -21,12 +23,13 @@ export function ReviewQueueView() {
     submissions,
     selectedReviewId,
     setSelectedReviewId,
+    setActiveSection,
     updateSubmission,
     notify,
   } = useExamVision();
 
   const [activeTab, setActiveTab] = useState<ReviewTab>("needs_review");
-  const [ocrEdits, setOcrEdits] = useState<Record<string, string>>({});
+  const [answerEdits, setAnswerEdits] = useState<Record<string, string>>({});
   const [scoreOverrides, setScoreOverrides] = useState<Record<string, string>>({});
   const [regradingQId, setRegradingQId] = useState<string | null>(null);
 
@@ -45,9 +48,8 @@ export function ReviewQueueView() {
       : submissions;
 
   const activeSub: StudentSubmission | undefined =
-    submissions.find((s) => s.id === selectedReviewId) ||
-    displayedList[0] ||
-    submissions[0];
+    displayedList.find((s) => s.id === selectedReviewId) ||
+    displayedList[0];
 
   useEffect(() => {
     if (!activeSub) return;
@@ -57,17 +59,17 @@ export function ReviewQueueView() {
       textMap[qr.questionId] = qr.extractedText;
       scoreMap[qr.questionId] = String(qr.awardedMarks);
     }
-    setOcrEdits(textMap);
+    setAnswerEdits(textMap);
     setScoreOverrides(scoreMap);
   }, [activeSub]);
 
   const activeExam = exams.find((e) => e.id === activeSub?.examId);
 
-  const handleRegradeOcr = async (qr: GradedQuestionResult) => {
+  const handleRegradeAnswer = async (qr: GradedQuestionResult) => {
     if (!activeSub) return;
     setRegradingQId(qr.questionId);
     try {
-      const editedText = ocrEdits[qr.questionId] ?? qr.extractedText;
+      const editedText = answerEdits[qr.questionId] ?? qr.extractedText;
       const res = await fetch("/api/grade", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -81,7 +83,7 @@ export function ReviewQueueView() {
       if (res.ok) {
         const data = await res.json();
         await updateSubmission(data.submission);
-        notify(`Re-graded Q${qr.questionNumber} with updated OCR text.`);
+        notify(`Re-graded Question ${qr.questionNumber}.`);
       }
     } finally {
       setRegradingQId(null);
@@ -98,12 +100,12 @@ export function ReviewQueueView() {
       item.questionId === qr.questionId
         ? {
             ...item,
-            extractedText: ocrEdits[qr.questionId] ?? item.extractedText,
+            extractedText: answerEdits[qr.questionId] ?? item.extractedText,
             awardedMarks: Number(parsed.toFixed(2)),
             confidence: 1.0,
             needsHumanReview: false,
             teacherOverridden: true,
-            feedback: `${item.feedback} [Teacher verified & overridden]`,
+            feedback: "Reviewed and adjusted by teacher.",
           }
         : item
     );
@@ -131,7 +133,7 @@ export function ReviewQueueView() {
     };
 
     await updateSubmission(updatedSub);
-    notify(`Updated Q${qr.questionNumber} score to ${parsed}/${qr.maxMarks} marks.`);
+    notify(`Saved ${parsed}/${qr.maxMarks} marks for Question ${qr.questionNumber}.`);
   };
 
   const handleToggleCriterion = async (
@@ -193,12 +195,43 @@ export function ReviewQueueView() {
       overallConfidence: Math.max(activeSub.overallConfidence, 0.95),
       reviewStatus: "teacher_approved",
     });
-    notify(`Approved & finalized marksheet for ${activeSub.studentName}.`);
+    notify(`Approved marksheet for ${activeSub.studentName}.`);
   };
+
+  if (submissions.length === 0) {
+    return (
+      <div className="bg-light-surface-container-lowest border border-dashed border-light-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-4">
+        <div className="w-12 h-12 rounded-full bg-light-secondary-container text-light-primary flex items-center justify-center">
+          <ScanLine className="w-6 h-6" />
+        </div>
+        <div className="flex flex-col gap-1 max-w-md">
+          <h2 className="font-headline text-lg font-semibold text-light-on-surface">
+            No graded papers yet
+          </h2>
+          <p className="text-sm text-light-on-surface-variant">
+            Once you scan and grade student answer sheets, they will appear here so you
+            can inspect answers, adjust marks, and approve final marksheets.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            setActiveSection(exams.length === 0 ? "create-exam" : "live-scanner")
+          }
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
+        >
+          <ScanLine className="w-4 h-4" />
+          <span>{exams.length === 0 ? "Create an Exam First" : "Scan First Paper"}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const pageQualityWarning = activeSub ? describePageIssues(activeSub.scannedPages) : null;
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Dedicated Filter Tabs (Needs Review <80% highlighted first!) */}
+      {/* Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-3 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -214,7 +247,7 @@ export function ReviewQueueView() {
             }`}
           >
             <Flag className="w-4 h-4" />
-            <span>Needs Review (&lt; 80% Confidence)</span>
+            <span>Needs Review</span>
             <span className="px-2 py-0.5 rounded-full bg-white/90 text-light-amber font-mono text-xs font-bold">
               {needsReviewList.length}
             </span>
@@ -232,7 +265,7 @@ export function ReviewQueueView() {
                 : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
             }`}
           >
-            All Submissions ({submissions.length})
+            All Papers ({submissions.length})
           </button>
 
           <button
@@ -248,17 +281,17 @@ export function ReviewQueueView() {
             }`}
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>Verified / Approved ({verifiedList.length})</span>
+            <span>Approved &amp; Verified ({verifiedList.length})</span>
           </button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left 4 Cols: Queue List */}
+        {/* Left 4 Cols: Paper List */}
         <aside className="lg:col-span-4 flex flex-col gap-2.5">
           {displayedList.length === 0 ? (
             <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 text-center text-sm text-light-on-surface-variant">
-              🎉 Zero papers waiting in this queue!
+              No papers waiting in this tab.
             </div>
           ) : (
             displayedList.map((sub) => {
@@ -283,13 +316,13 @@ export function ReviewQueueView() {
                       {sub.studentName}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold ${
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                         isFlagged
                           ? "bg-light-amber-container text-light-on-amber-container"
                           : "bg-light-emerald-container text-light-on-emerald-container"
                       }`}
                     >
-                      {Math.round(sub.overallConfidence * 100)}% Conf
+                      {isFlagged ? "Needs Check" : "Verified"}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-xs text-light-on-surface-variant">
@@ -300,7 +333,7 @@ export function ReviewQueueView() {
                     </span>
                   </div>
                   <span className="text-[11px] text-light-on-surface-variant truncate">
-                    {ex?.title ?? sub.examId}
+                    {ex?.title ?? "Exam"}
                   </span>
                 </button>
               );
@@ -308,11 +341,10 @@ export function ReviewQueueView() {
           )}
         </aside>
 
-        {/* Right 8 Cols: Detailed Per-Question OCR Editor, Rubric Criteria & Score Override */}
+        {/* Right 8 Cols: Per-Question Answer Review & Mark Adjustment */}
         <section className="lg:col-span-8 flex flex-col gap-4">
           {activeSub ? (
             <>
-              {/* Submission Header Card */}
               <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-col gap-1">
                   <div className="flex items-center gap-2.5">
@@ -324,7 +356,7 @@ export function ReviewQueueView() {
                     </span>
                   </div>
                   <p className="text-xs text-light-on-surface-variant">
-                    {activeExam?.title} · Overall Score:{" "}
+                    {activeExam?.title} · Total Score:{" "}
                     <strong className="text-light-primary">
                       {activeSub.totalAwarded.toFixed(1)} /{" "}
                       {activeSub.totalMax.toFixed(1)} ({activeSub.percentage.toFixed(1)}%)
@@ -339,7 +371,7 @@ export function ReviewQueueView() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
                   >
                     <Download className="w-4 h-4 text-light-primary" />
-                    <span>PDF Marksheet</span>
+                    <span>Download Marksheet</span>
                   </button>
 
                   {activeSub.reviewStatus !== "teacher_approved" && (
@@ -349,31 +381,26 @@ export function ReviewQueueView() {
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-emerald text-white hover:opacity-95 text-xs font-semibold shadow-sm"
                     >
                       <ShieldCheck className="w-4 h-4" />
-                      <span>Approve &amp; Finalize Paper</span>
+                      <span>Approve Paper</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Scanned Sheet Page Alert if Blurry */}
-              {activeSub.scannedPages.some((p) => p.issues.length > 0) && (
+              {pageQualityWarning && (
                 <div className="bg-light-amber-container/65 border border-amber-400 rounded-md p-3.5 text-xs text-light-on-amber-container flex items-center gap-2.5">
                   <Flag className="w-4 h-4 shrink-0" />
-                  <span>
-                    <strong>Scan Quality Gate Warning:</strong>{" "}
-                    {activeSub.scannedPages.flatMap((p) => p.issues).join(", ")}
-                  </span>
+                  <span>{pageQualityWarning}</span>
                 </div>
               )}
 
-              {/* Per-Question Grading Cards */}
               {activeSub.questionResults.map((qr) => {
-                const isLowConf = qr.confidence < 0.8 || qr.needsHumanReview;
+                const needsCheck = qr.confidence < 0.8 || qr.needsHumanReview;
                 return (
                   <article
                     key={qr.questionId}
                     className={`bg-light-surface-container-lowest rounded-md p-5 shadow-sm border flex flex-col gap-4 ${
-                      isLowConf
+                      needsCheck
                         ? "border-amber-500 ring-1 ring-amber-400/40"
                         : "border-light-outline-variant"
                     }`}
@@ -384,11 +411,8 @@ export function ReviewQueueView() {
                           <span className="px-2 py-0.5 rounded bg-sidebar text-white font-mono text-xs font-bold">
                             Q{qr.questionNumber}
                           </span>
-                          <span className="text-xs font-semibold text-light-primary uppercase">
-                            {qr.questionType}
-                          </span>
-                          <span className="text-[11px] text-light-on-surface-variant">
-                            ({qr.gradingEngine})
+                          <span className="text-xs font-semibold text-light-primary">
+                            {QUESTION_TYPE_LABELS[qr.questionType]}
                           </span>
                         </div>
                         <p className="text-sm font-semibold text-light-on-surface">
@@ -396,45 +420,42 @@ export function ReviewQueueView() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-mono font-bold ${
-                            isLowConf
-                              ? "bg-light-amber-container text-light-on-amber-container"
-                              : "bg-light-emerald-container text-light-on-emerald-container"
-                          }`}
-                        >
-                          {Math.round(qr.confidence * 100)}% Confidence
-                          {isLowConf ? " · Review" : ""}
-                        </span>
-                      </div>
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold ${
+                          needsCheck
+                            ? "bg-light-amber-container text-light-on-amber-container"
+                            : "bg-light-emerald-container text-light-on-emerald-container"
+                        }`}
+                      >
+                        {needsCheck ? "Please Check" : "Verified"}
+                      </span>
                     </div>
 
-                    {/* Editable Extracted OCR Text + Re-grade with AI */}
+                    {/* Editable Student Answer */}
                     <div className="flex flex-col gap-1.5 bg-light-surface-container-low p-3.5 rounded border border-light-outline-variant">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-bold text-light-on-surface-variant">
-                          Extracted Student OCR / Handwriting Transcription (Editable)
+                          Student&apos;s Answer (edit if handwriting was misread)
                         </label>
                         <button
                           type="button"
                           disabled={regradingQId === qr.questionId}
-                          onClick={() => handleRegradeOcr(qr)}
+                          onClick={() => handleRegradeAnswer(qr)}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-light-primary hover:underline disabled:opacity-50"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                           <span>
                             {regradingQId === qr.questionId
                               ? "Re-grading..."
-                              : "Re-run AI Grade on Edited OCR"}
+                              : "Re-grade Answer"}
                           </span>
                         </button>
                       </div>
                       <textarea
                         rows={2}
-                        value={ocrEdits[qr.questionId] ?? qr.extractedText}
+                        value={answerEdits[qr.questionId] ?? qr.extractedText}
                         onChange={(e) =>
-                          setOcrEdits((prev) => ({
+                          setAnswerEdits((prev) => ({
                             ...prev,
                             [qr.questionId]: e.target.value,
                           }))
@@ -443,10 +464,10 @@ export function ReviewQueueView() {
                       />
                     </div>
 
-                    {/* Satisfied vs Missing Granular Rubric Criteria */}
+                    {/* Marking Points Checklist */}
                     <div className="flex flex-col gap-2">
                       <span className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-                        Rubric Criteria Verification (Click to toggle criterion credit)
+                        Marking Points (click any point to award or remove credit)
                       </span>
                       <div className="grid grid-cols-1 gap-2">
                         {qr.criteriaResults.map((crit) => (
@@ -471,17 +492,17 @@ export function ReviewQueueView() {
                               <span>{crit.description}</span>
                             </span>
                             <span className="font-mono font-bold shrink-0">
-                              +{crit.awarded} / {crit.weight} pts
+                              +{crit.awarded} / {crit.weight} marks
                             </span>
                           </button>
                         ))}
                       </div>
                     </div>
 
-                    {/* AI Feedback & Teacher Manual Score Override */}
+                    {/* Grading Note & Manual Marks Override */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-outline-variant">
                       <p className="text-xs text-light-on-surface-variant max-w-md">
-                        <strong>AI Rationale:</strong> {qr.feedback}
+                        <strong>Note:</strong> {qr.feedback}
                       </p>
 
                       <div className="flex items-center gap-2">
@@ -510,7 +531,7 @@ export function ReviewQueueView() {
                           onClick={() => handleOverrideMarks(qr)}
                           className="px-3 py-1.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold"
                         >
-                          Save Override
+                          Save Marks
                         </button>
                       </div>
                     </div>
@@ -520,7 +541,7 @@ export function ReviewQueueView() {
             </>
           ) : (
             <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-8 text-center text-sm text-light-on-surface-variant">
-              Select a graded paper from the queue to inspect OCR and rubric weights.
+              Select a paper on the left to review answers and marks.
             </div>
           )}
         </section>

@@ -11,27 +11,20 @@ export interface AuthenticatedUser {
   department: string;
 }
 
-export interface DatabaseStatusInfo {
-  driver: "neon-serverless" | "pglite-postgresql" | "in-memory-fallback";
-  isNeonCloud: boolean;
-  hostPreview: string;
-}
-
 interface ExamVisionContextValue {
   activeSection: NavSection;
   setActiveSection: (section: NavSection) => void;
   exams: Exam[];
   submissions: StudentSubmission[];
   currentUser: AuthenticatedUser | null;
-  dbStatus: DatabaseStatusInfo | null;
-  fastApiOnline: boolean;
   loading: boolean;
   selectedReviewId: string | null;
   setSelectedReviewId: (id: string | null) => void;
   selectedScannerExamId: string;
   setSelectedScannerExamId: (id: string) => void;
-  refreshState: () => Promise<boolean | void>;
-  saveExam: (exam: Exam) => Promise<void>;
+  refreshState: () => Promise<void>;
+  saveExam: (exam: Exam) => Promise<Exam | null>;
+  deleteExam: (examId: string) => Promise<void>;
   updateSubmission: (submission: StudentSubmission) => Promise<void>;
   addSubmissionLocal: (submission: StudentSubmission) => void;
   loginOrRegister: (payload: {
@@ -39,25 +32,29 @@ interface ExamVisionContextValue {
     email: string;
     password: string;
     name?: string;
-    role?: "teacher" | "admin";
+    department?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
+  guideOpen: boolean;
+  openGuide: () => void;
+  closeGuide: () => void;
   toastMessage: string | null;
   notify: (msg: string) => void;
 }
 
 const ExamVisionContext = createContext<ExamVisionContextValue | null>(null);
 
+const guideKey = (userId: string) => `examvision_guide_seen_${userId}`;
+
 export function ExamVisionProvider({ children }: { children: React.ReactNode }) {
   const [activeSection, setActiveSection] = useState<NavSection>("dashboard");
   const [exams, setExams] = useState<Exam[]>([]);
   const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
-  const [dbStatus, setDbStatus] = useState<DatabaseStatusInfo | null>(null);
-  const [fastApiOnline, setFastApiOnline] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [selectedScannerExamId, setSelectedScannerExamId] = useState<string>("");
+  const [guideOpen, setGuideOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -72,37 +69,50 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       const res = await fetch("/api/state", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
+        setCurrentUser(data.currentUser || null);
         setExams(data.exams || []);
         setSubmissions(data.submissions || []);
-        setCurrentUser(data.currentUser || null);
-        setDbStatus(data.database || null);
-        const online = Boolean(data.fastApiOnline);
-        setFastApiOnline(online);
         if (data.exams?.length) {
-          setSelectedScannerExamId((curr) => curr || data.exams[0].id);
+          setSelectedScannerExamId((curr) =>
+            curr && data.exams.some((e: Exam) => e.id === curr) ? curr : data.exams[0].id
+          );
+        } else {
+          setSelectedScannerExamId("");
         }
-        return online;
       }
     } finally {
       setLoading(false);
     }
-    return false;
   }, []);
 
   useEffect(() => {
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    refreshState().then((online) => {
-      // If Render Free Tier was sleeping during initial load, auto-recheck after 12s
-      if (!online) {
-        retryTimer = setTimeout(() => {
-          refreshState();
-        }, 12000);
-      }
-    });
-    return () => {
-      if (retryTimer) clearTimeout(retryTimer);
-    };
+    refreshState();
   }, [refreshState]);
+
+  // Once signed in: quietly wake the grading service and show the guide on first visit
+  useEffect(() => {
+    if (!currentUser) return;
+    fetch("/api/warmup", { cache: "no-store" }).catch(() => undefined);
+    try {
+      if (!localStorage.getItem(guideKey(currentUser.id))) {
+        setGuideOpen(true);
+      }
+    } catch {
+      // storage unavailable
+    }
+  }, [currentUser]);
+
+  const openGuide = useCallback(() => setGuideOpen(true), []);
+  const closeGuide = useCallback(() => {
+    setGuideOpen(false);
+    if (currentUser) {
+      try {
+        localStorage.setItem(guideKey(currentUser.id), "1");
+      } catch {
+        // storage unavailable
+      }
+    }
+  }, [currentUser]);
 
   const saveExam = useCallback(
     async (exam: Exam) => {
@@ -111,25 +121,46 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "save_exam", exam }),
       });
+      if (!res.ok) {
+        notify("Could not save the exam. Please try again.");
+        return null;
+      }
+      const data = await res.json();
+      const persisted = data.exam as Exam;
+      setExams((prev) => {
+        const exists = prev.some((e) => e.id === persisted.id);
+        return exists
+          ? prev.map((e) => (e.id === persisted.id ? persisted : e))
+          : [persisted, ...prev];
+      });
+      setSelectedScannerExamId((curr) => curr || persisted.id);
+      notify(`Exam "${persisted.title}" saved.`);
+      return persisted;
+    },
+    [notify]
+  );
+
+  const deleteExam = useCallback(
+    async (examId: string) => {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete_exam", examId }),
+      });
       if (res.ok) {
-        const data = await res.json();
-        const persisted = data.exam as Exam;
-        setExams((prev) => {
-          const exists = prev.some((e) => e.id === persisted.id);
-          return exists
-            ? prev.map((e) => (e.id === persisted.id ? persisted : e))
-            : [persisted, ...prev];
-        });
-        notify(`Persisted exam "${persisted.title}" to PostgreSQL.`);
+        setExams((prev) => prev.filter((e) => e.id !== examId));
+        setSubmissions((prev) => prev.filter((s) => s.examId !== examId));
+        setSelectedScannerExamId((curr) => (curr === examId ? "" : curr));
+        notify("Exam deleted.");
+      } else {
+        notify("Could not delete the exam. Please try again.");
       }
     },
     [notify]
   );
 
   const updateSubmission = useCallback(async (submission: StudentSubmission) => {
-    setSubmissions((prev) =>
-      prev.map((s) => (s.id === submission.id ? submission : s))
-    );
+    setSubmissions((prev) => prev.map((s) => (s.id === submission.id ? submission : s)));
     const res = await fetch("/api/state", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -155,22 +186,32 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       email: string;
       password: string;
       name?: string;
-      role?: "teacher" | "admin";
+      department?: string;
     }) => {
-      const res = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { ok: false, error: data.error || "Authentication failed." };
+      try {
+        const res = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, error: data.error || "Something went wrong. Please try again." };
+        }
+        setActiveSection("dashboard");
+        setLoading(true);
+        await refreshState();
+        notify(
+          payload.action === "register"
+            ? `Welcome to ExamVision AI, ${data.user.name}!`
+            : `Welcome back, ${data.user.name}!`
+        );
+        return { ok: true };
+      } catch {
+        return { ok: false, error: "Network error. Please check your connection." };
       }
-      setCurrentUser(data.user);
-      notify(`Signed in as ${data.user.name} (${data.user.role.toUpperCase()}).`);
-      return { ok: true };
     },
-    [notify]
+    [notify, refreshState]
   );
 
   const logout = useCallback(async () => {
@@ -178,10 +219,15 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "logout" }),
-    });
-    await refreshState();
-    notify("Session cleared.");
-  }, [notify, refreshState]);
+    }).catch(() => undefined);
+    setCurrentUser(null);
+    setExams([]);
+    setSubmissions([]);
+    setSelectedReviewId(null);
+    setSelectedScannerExamId("");
+    setGuideOpen(false);
+    setActiveSection("dashboard");
+  }, []);
 
   return (
     <ExamVisionContext.Provider
@@ -191,8 +237,6 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         exams,
         submissions,
         currentUser,
-        dbStatus,
-        fastApiOnline,
         loading,
         selectedReviewId,
         setSelectedReviewId,
@@ -200,10 +244,14 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setSelectedScannerExamId,
         refreshState,
         saveExam,
+        deleteExam,
         updateSubmission,
         addSubmissionLocal,
         loginOrRegister,
         logout,
+        guideOpen,
+        openGuide,
+        closeGuide,
         toastMessage,
         notify,
       }}

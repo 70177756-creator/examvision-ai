@@ -70,12 +70,12 @@ export async function downloadStudentMarksheetPDF(
   doc.text(`Candidate Name: ${submission.studentName}`, 48, 126);
   doc.text(`Roll Number: ${submission.rollNumber}`, 48, 145);
   doc.text(
-    `Verification Status: ${
+    `Status: ${
       submission.reviewStatus === "teacher_approved"
         ? "Teacher Approved"
         : submission.needsHumanReview
-        ? "Flagged (<80% Confidence)"
-        : "AI Verified (>=80% Confidence)"
+        ? "Pending Review"
+        : "Verified"
     }`,
     48,
     164
@@ -92,11 +92,7 @@ export async function downloadStudentMarksheetPDF(
     134
   );
   doc.setFontSize(12);
-  doc.text(
-    `Grade: ${letter}   |   AI Confidence: ${(submission.overallConfidence * 100).toFixed(0)}%`,
-    340,
-    156
-  );
+  doc.text(`Grade: ${letter}`, 340, 156);
 
   // Per-Question Rubric Breakdown Table
   const tableRows = submission.questionResults.map((qr) => {
@@ -116,18 +112,18 @@ export async function downloadStudentMarksheetPDF(
       .join("\n\n");
 
     return [
-      `Q${qr.questionNumber}\n(${qr.questionType})`,
+      `Q${qr.questionNumber}`,
       qr.extractedText || "(Blank)",
       rubricSummary || qr.feedback,
       `${qr.awardedMarks.toFixed(1)} / ${qr.maxMarks.toFixed(1)}`,
-      `${(qr.confidence * 100).toFixed(0)}%${qr.needsHumanReview ? "\n(Review)" : ""}`,
+      qr.needsHumanReview ? "Pending Review" : "Verified",
     ];
   });
 
   autoTable(doc, {
     startY: 196,
     margin: { left: 34, right: 34 },
-    head: [["Q#", "Extracted Student Answer", "Rubric Criteria Breakdown", "Marks", "Confidence"]],
+    head: [["Q#", "Student Answer", "Marking Breakdown", "Marks", "Status"]],
     body: tableRows,
     styles: { fontSize: 8.8, cellPadding: 6, valign: "top", textColor: [25, 27, 35] },
     headStyles: { fillColor: [0, 74, 198], textColor: [255, 255, 255], fontStyle: "bold" },
@@ -145,7 +141,7 @@ export async function downloadStudentMarksheetPDF(
   doc.setFontSize(9);
   doc.setTextColor(115, 118, 134);
   doc.text(
-    "ExamVision AI Automated Grading Platform — Deterministic Rubric & Symbolic Math Verification",
+    "ExamVision AI — Official Student Marksheet",
     34,
     Math.min(815, finalY + 28)
   );
@@ -175,7 +171,7 @@ export async function downloadClassSummaryPDF(
   doc.setTextColor(248, 250, 252);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
-  doc.text(`ExamVision AI — Class Result Gazette`, 98, 38);
+  doc.text(`ExamVision AI — Class Result Sheet`, 98, 38);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10.5);
   doc.setTextColor(180, 197, 255);
@@ -193,7 +189,7 @@ export async function downloadClassSummaryPDF(
   doc.text(
     `Students Graded: ${submissions.length}    |    Class Average: ${avgPct.toFixed(
       1
-    )}%    |    Pending Human Review: ${reviewCount}`,
+    )}%    |    Pending Review: ${reviewCount}`,
     34,
     110
   );
@@ -201,19 +197,18 @@ export async function downloadClassSummaryPDF(
   autoTable(doc, {
     startY: 126,
     margin: { left: 34, right: 34 },
-    head: [["Roll No", "Student Name", "Marks", "Percentage", "Grade", "AI Confidence", "Status"]],
+    head: [["Roll No", "Student Name", "Marks", "Percentage", "Grade", "Status"]],
     body: submissions.map((s) => [
       s.rollNumber,
       s.studentName,
       `${s.totalAwarded.toFixed(1)} / ${s.totalMax.toFixed(1)}`,
       `${s.percentage.toFixed(1)}%`,
       computeLetterGrade(s.percentage),
-      `${(s.overallConfidence * 100).toFixed(0)}%`,
       s.reviewStatus === "teacher_approved"
         ? "Approved"
         : s.needsHumanReview
-        ? "Needs Review"
-        : "AI Verified",
+        ? "Pending Review"
+        : "Verified",
     ]),
     styles: { fontSize: 9.2, cellPadding: 6 },
     headStyles: { fillColor: [0, 74, 198], textColor: [255, 255, 255], fontStyle: "bold" },
@@ -248,9 +243,8 @@ export async function downloadClassResultsExcel(
       "Total Marks": Number(s.totalMax.toFixed(2)),
       "Percentage (%)": Number(s.percentage.toFixed(2)),
       "Letter Grade": computeLetterGrade(s.percentage),
-      "AI Confidence (%)": Number((s.overallConfidence * 100).toFixed(1)),
-      "Needs Human Review": s.needsHumanReview ? "YES" : "NO",
-      "Review Status": s.reviewStatus,
+      "Needs Review": s.needsHumanReview ? "YES" : "NO",
+      Status: s.reviewStatus === "teacher_approved" ? "Approved" : s.needsHumanReview ? "Pending Review" : "Verified",
       "Submitted At": s.submittedAt,
     };
   });
@@ -265,16 +259,15 @@ export async function downloadClassResultsExcel(
         Exam: ex?.title ?? s.examId,
         "Question #": `Q${qr.questionNumber}`,
         Type: qr.questionType,
-        "Extracted OCR / Answer": qr.extractedText,
+        "Student Answer": qr.extractedText,
         "Awarded Marks": Number(qr.awardedMarks.toFixed(2)),
         "Max Marks": Number(qr.maxMarks.toFixed(2)),
-        "Confidence (%)": Number((qr.confidence * 100).toFixed(1)),
-        "Flagged (<80%)": qr.needsHumanReview ? "YES" : "NO",
-        "Satisfied Rubric Criteria": qr.criteriaResults
+        "Needs Review": qr.needsHumanReview ? "YES" : "NO",
+        "Awarded Marking Points": qr.criteriaResults
           .filter((c) => c.satisfied)
           .map((c) => c.description)
           .join("; "),
-        "Missing Rubric Criteria": qr.criteriaResults
+        "Missed Marking Points": qr.criteriaResults
           .filter((c) => !c.satisfied)
           .map((c) => c.description)
           .join("; "),

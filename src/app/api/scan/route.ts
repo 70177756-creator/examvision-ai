@@ -1,74 +1,18 @@
-import fs from "fs";
-import path from "path";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchExamByIdFromDb } from "@/lib/dbQueries";
 import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
 import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
 import { resolveFastApiUrl } from "@/lib/fastApiUrl";
+import { getCurrentSessionUser } from "@/lib/auth";
 
 const FASTAPI_URL = resolveFastApiUrl();
 
-function findFirstRealSampleSheet(blurrySample: boolean): string | null {
-  const candidates = blurrySample
-    ? [
-        path.join(
-          process.cwd(),
-          "ml_pipeline",
-          "data",
-          "raw",
-          "pakistani_exam_sheets",
-          "handwriting224"
-        ),
-        path.join(
-          process.cwd(),
-          "ml_pipeline",
-          "data",
-          "raw",
-          "mcq_images",
-          "automated_omr_grading",
-          "Automated-OMR-Sheet-Evaluation-and-Grading-System-main",
-          "OMR_Image_Resized",
-          "2.jpg"
-        ),
-      ]
-    : [
-        path.join(
-          process.cwd(),
-          "ml_pipeline",
-          "data",
-          "raw",
-          "mcq_images",
-          "automated_omr_grading",
-          "Automated-OMR-Sheet-Evaluation-and-Grading-System-main",
-          "OMR_Image_Resized",
-          "1.jpg"
-        ),
-      ];
-
-  for (const c of candidates) {
-    if (!fs.existsSync(c)) continue;
-    const stat = fs.statSync(c);
-    if (stat.isFile()) return c;
-    if (stat.isDirectory()) {
-      const subdirs = fs.readdirSync(c);
-      for (const sd of subdirs) {
-        const full = path.join(c, sd);
-        if (fs.statSync(full).isDirectory()) {
-          const imgs = fs
-            .readdirSync(full)
-            .filter((f) => f.toLowerCase().endsWith(".jpg") || f.toLowerCase().endsWith(".png"));
-          if (imgs.length > 0) return path.join(full, imgs[0]);
-        } else if (sd.toLowerCase().endsWith(".jpg") || sd.toLowerCase().endsWith(".png")) {
-          return full;
-        }
-      }
-    }
-  }
-  return null;
-}
-
 export async function POST(req: NextRequest) {
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  }
   const contentType = req.headers.get("content-type") || "";
 
   // 1. Multipart PDF or Image file upload
@@ -81,7 +25,7 @@ export async function POST(req: NextRequest) {
     }
     const bytes = Buffer.from(await file.arrayBuffer());
     const isPdf = file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf";
-    const exam = examId ? await fetchExamByIdFromDb(examId) : null;
+    const exam = examId ? await fetchExamByIdFromDb(examId, user.id) : null;
 
     if (isPdf) {
       try {
@@ -202,23 +146,11 @@ export async function POST(req: NextRequest) {
   // 2. JSON payload (Continuous Camera base64 frame OR Real Sample Sheet)
   const body = await req.json();
   const examId = String(body.examId || "").trim();
-  const exam = examId ? await fetchExamByIdFromDb(examId) : null;
+  const exam = examId ? await fetchExamByIdFromDb(examId, user.id) : null;
 
-  let imageBase64: string = body.imageBase64 || "";
-  let source: ScannedPageRecord["source"] = body.source || "camera-auto";
+  const imageBase64: string = body.imageBase64 || "";
+  const source: ScannedPageRecord["source"] = body.source || "camera-auto";
   const clientSharpness: number = Number(body.sharpnessScore || 195);
-
-  if (body.loadSampleBise) {
-    source = "sample-bise";
-    const samplePath = findFirstRealSampleSheet(Boolean(body.blurrySample));
-    if (samplePath) {
-      const buf = fs.readFileSync(samplePath);
-      const mime = samplePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
-      imageBase64 = `data:${mime};base64,${buf.toString("base64")}`;
-    } else {
-      imageBase64 = "/logo-256.png";
-    }
-  }
 
   let page: ScannedPageRecord = {
     id: `scan-${Date.now()}`,

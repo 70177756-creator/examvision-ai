@@ -17,6 +17,7 @@ import {
   StudentSubmission,
 } from "@/types/exam";
 import { resolveFastApiUrl } from "@/lib/fastApiUrl";
+import { getCurrentSessionUser } from "@/lib/auth";
 
 const FASTAPI_URL = resolveFastApiUrl();
 const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
@@ -258,10 +259,10 @@ async function gradeSingleQuestionPiiSafe(
           satisfied: isCorrect,
         })),
         feedback: isAmbiguous
-          ? "Ambiguous or blank OMR mark detected; routed to Human Review Queue."
+          ? "No clear option was marked — please check this question."
           : isCorrect
-          ? `Option ${selected} matches answer key.`
-          : `Selected ${selected}; expected ${expected}.`,
+          ? `Correct — option ${selected} selected.`
+          : `Selected ${selected}; the correct answer is ${expected}.`,
         gradingEngine: engine,
       },
     };
@@ -316,12 +317,10 @@ async function gradeSingleQuestionPiiSafe(
           satisfied,
         })),
         feedback: exactHit
-          ? `Exact blank match ('${aiSafeText}').`
+          ? `Correct answer ('${aiSafeText}').`
           : isFuzzyMatch
-          ? `Near-match ('${aiSafeText}' ~ '${question.referenceAnswer}', ${(
-              bestSim * 100
-            ).toFixed(0)}% similarity); flagged (<80% confidence) for OCR check.`
-          : `Did not match accepted blank '${question.referenceAnswer}'.`,
+          ? `Very close to '${question.referenceAnswer}' — please confirm the spelling.`
+          : `Does not match the expected answer '${question.referenceAnswer}'.`,
         gradingEngine: "Deterministic Fuzzy Blank Matcher",
       },
     };
@@ -331,7 +330,7 @@ async function gradeSingleQuestionPiiSafe(
   if (question.type === "MATH") {
     let isEquivalent = false;
     let confidence = Number((0.72 * ocrConf).toFixed(4));
-    let feedback = "Evaluated mathematical expression against rubric criteria.";
+    let feedback = "Answer checked against the expected expression.";
     let engine = "Fallback Symbolic Expression Evaluator";
 
     try {
@@ -351,10 +350,10 @@ async function gradeSingleQuestionPiiSafe(
         confidence = Number(data.confidence ?? 0.92);
         engine = "FastAPI SymPy Symbolic Verifier (PII-Masked)";
         feedback = data.parse_error
-          ? `Unparseable math OCR (${data.parse_error}); routed to human review.`
+          ? "The answer could not be read as a math expression — please check it."
           : isEquivalent
-          ? `SymPy verified symbolic equivalence (canonical: ${data.student_canonical}).`
-          : `Not algebraically equivalent (SymPy difference: ${data.symbolic_difference}).`;
+          ? "Correct — the answer is mathematically equivalent to the expected answer."
+          : "The answer is not equivalent to the expected answer.";
       }
     } catch {
       isEquivalent =
@@ -429,7 +428,6 @@ async function gradeSingleQuestionPiiSafe(
       const data = await res.json();
       fastApiNorm = Number(data.normalized_score ?? 0);
       confidence = Number(data.confidence ?? 0.85);
-      feedback = data.feedback || "";
       engine = data.vlm_used
         ? "FastAPI Sentence-Transformer + VLM (PII-Masked)"
         : "FastAPI Sentence-Transformer + Rubric Calibrator (PII-Masked)";
@@ -460,7 +458,7 @@ async function gradeSingleQuestionPiiSafe(
     const satCount = criteriaResults.filter((c) => c.satisfied).length;
     feedback =
       vlmText ||
-      `Satisfied ${satCount} of ${criteriaResults.length} rubric criteria (${blendedAwarded.toFixed(
+      `Meets ${satCount} of ${criteriaResults.length} marking points (${blendedAwarded.toFixed(
         1
       )}/${question.maxMarks} marks).`;
   }
@@ -485,18 +483,22 @@ async function gradeSingleQuestionPiiSafe(
 }
 
 export async function POST(req: NextRequest) {
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  }
   const body = await req.json();
 
-  // Mode A: Re-grade a single question in PostgreSQL after teacher edits OCR text
+  // Mode A: Re-grade a single question after the teacher edits the student's answer
   if (body.mode === "regrade_question") {
-    const sub = await fetchSubmissionByIdFromDb(String(body.submissionId));
+    const sub = await fetchSubmissionByIdFromDb(String(body.submissionId), user.id);
     if (!sub) {
-      return NextResponse.json({ error: "Submission not found in PostgreSQL" }, { status: 404 });
+      return NextResponse.json({ error: "Paper not found." }, { status: 404 });
     }
-    const exam = await fetchExamByIdFromDb(sub.examId);
+    const exam = await fetchExamByIdFromDb(sub.examId, user.id);
     const question = exam?.questions.find((q) => q.id === body.questionId);
     if (!question) {
-      return NextResponse.json({ error: "Question definition not found" }, { status: 404 });
+      return NextResponse.json({ error: "Question not found." }, { status: 404 });
     }
 
     const { result: regraded, piiRedactions } = await gradeSingleQuestionPiiSafe(
@@ -532,7 +534,7 @@ export async function POST(req: NextRequest) {
       sub.reviewStatus = "teacher_approved";
     }
 
-    const persisted = await updateSubmissionInDb(sub);
+    const persisted = (await updateSubmissionInDb(sub, user.id)) ?? sub;
     return NextResponse.json({
       submission: persisted,
       questionResult: regraded,
@@ -545,15 +547,19 @@ export async function POST(req: NextRequest) {
   }
 
   // Mode B: Grade a full student exam submission & insert into PostgreSQL `submissions` + `graded_answers`
-  const exam = await fetchExamByIdFromDb(String(body.examId));
+  const exam = await fetchExamByIdFromDb(String(body.examId), user.id);
   if (!exam) {
-    return NextResponse.json({ error: "Selected exam not found in PostgreSQL" }, { status: 404 });
+    return NextResponse.json({ error: "Please choose one of your exams first." }, { status: 404 });
   }
 
-  const studentName = String(body.studentName || "Candidate").trim();
-  const rollNumber = String(
-    body.rollNumber || `BISE-${Math.floor(1000 + Math.random() * 9000)}`
-  ).trim();
+  const studentName = String(body.studentName || "").trim();
+  const rollNumber = String(body.rollNumber || "").trim();
+  if (!studentName || !rollNumber) {
+    return NextResponse.json(
+      { error: "Please enter the student's name and roll number." },
+      { status: 400 }
+    );
+  }
   const maskedRollToken = maskRollNumberToken(rollNumber);
 
   const answersMap: Record<
@@ -615,7 +621,7 @@ export async function POST(req: NextRequest) {
     questionResults,
   };
 
-  const persisted = await insertSubmissionInDb(newSubmission);
+  const persisted = await insertSubmissionInDb(newSubmission, user.id);
 
   return NextResponse.json({
     submission: persisted,
