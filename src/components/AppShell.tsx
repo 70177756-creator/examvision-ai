@@ -81,9 +81,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-light-surface text-light-on-surface">
         <img
-          src="/logo-256.png"
+          src="/logo-256.png?v=3"
           alt="ExamVision AI"
-          className="w-14 h-14 rounded-md object-contain"
+          className="w-14 h-14 object-contain"
         />
         <div className="flex items-center gap-2 text-sm font-semibold text-light-on-surface-variant">
           <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
@@ -122,9 +122,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="flex items-center gap-3 px-2 py-1.5 text-left rounded-md hover:bg-sidebar-surface transition-colors"
         >
           <img
-            src="/logo-256.png"
+            src="/logo-256.png?v=3"
             alt="ExamVision AI Logo"
-            className="w-10 h-10 rounded-md object-contain bg-white/95 p-0.5 shrink-0 shadow-sm"
+            className="w-10 h-10 object-contain shrink-0"
           />
           <div className="flex flex-col">
             <span className="text-[16px] font-semibold leading-tight text-on-sidebar">
@@ -261,9 +261,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="w-5 h-5" />
             </button>
             <img
-              src="/logo-256.png"
+              src="/logo-256.png?v=3"
               alt="ExamVision AI"
-              className="w-8 h-8 rounded object-contain bg-slate-900/5 p-0.5"
+              className="w-8 h-8 object-contain shrink-0"
             />
             <h1 className="text-base sm:text-lg font-semibold text-light-on-surface">
               {SECTION_TITLES[activeSection]}

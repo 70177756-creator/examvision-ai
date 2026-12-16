@@ -544,9 +544,9 @@ export function LiveScannerView() {
           {!cameraActive && (
             <div className="p-6 text-center max-w-md flex flex-col items-center gap-3 text-slate-300">
               <img
-                src="/logo-256.png"
+                src="/logo-256.png?v=3"
                 alt="Scanner"
-                className="w-16 h-16 object-contain opacity-90"
+                className="w-16 h-16 object-contain opacity-95"
               />
               <h3 className="font-headline text-base font-semibold text-white">
                 Hands-Free Page Scanner

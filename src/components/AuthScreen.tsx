@@ -252,9 +252,9 @@ export function AuthScreen() {
       <aside className="hidden lg:flex flex-col justify-between bg-sidebar text-on-sidebar p-12">
         <div className="flex items-center gap-3">
           <img
-            src="/logo-256.png"
+            src="/logo-256.png?v=3"
             alt="ExamVision AI"
-            className="w-12 h-12 rounded-md object-contain bg-white/95 p-0.5"
+            className="w-12 h-12 object-contain shrink-0"
           />
           <div>
             <p className="text-lg font-semibold leading-tight">ExamVision AI</p>
@@ -301,7 +301,7 @@ export function AuthScreen() {
       <main className="flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-md flex flex-col gap-5">
           <div className="flex lg:hidden items-center gap-3">
-            <img src="/logo-256.png" alt="ExamVision AI" className="w-11 h-11 object-contain" />
+            <img src="/logo-256.png?v=3" alt="ExamVision AI" className="w-11 h-11 object-contain shrink-0" />
             <p className="text-lg font-semibold">ExamVision AI</p>
           </div>
 

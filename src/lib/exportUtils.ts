@@ -2,7 +2,7 @@ import { Exam, StudentSubmission } from "@/types/exam";
 
 async function loadLogoBase64(): Promise<string | null> {
   try {
-    const res = await fetch("/logo-256.png");
+    const res = await fetch("/logo-256.png?v=3");
     const blob = await res.blob();
     return await new Promise((resolve) => {
       const reader = new FileReader();
