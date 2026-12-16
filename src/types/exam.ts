@@ -93,4 +93,6 @@ export type NavSection =
   | "create-exam"
   | "live-scanner"
   | "grading-review"
-  | "analytics";
+  | "analytics"
+  | "pricing"
+  | "owner-admin";

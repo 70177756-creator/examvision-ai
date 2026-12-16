@@ -5,6 +5,7 @@ import { getDbConnection } from "@/db";
 import { users } from "@/db/schema";
 import { AuthUser } from "@/lib/auth";
 import { getInMemoryStore } from "@/lib/inMemoryStore";
+import { resolveInitialUserRole } from "@/lib/quotaAndSettings";
 
 /**
  * Finds an existing teacher account by email or creates a verified account
@@ -37,6 +38,7 @@ export async function findOrCreateVerifiedUser(params: {
         department: existing.department,
       };
     }
+    const role = await resolveInitialUserRole(email);
     const id = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const randomPwHash = await bcrypt.hash(crypto.randomUUID(), 10);
     mem.users.push({
@@ -44,10 +46,10 @@ export async function findOrCreateVerifiedUser(params: {
       name: fallbackName,
       email,
       passwordHash: randomPwHash,
-      role: "teacher",
+      role,
       department,
     });
-    return { id, name: fallbackName, email, role: "teacher", department };
+    return { id, name: fallbackName, email, role, department };
   }
 
   const found = await db.select().from(users).where(eq(users.email, email)).limit(1);
@@ -61,6 +63,7 @@ export async function findOrCreateVerifiedUser(params: {
     };
   }
 
+  const role = await resolveInitialUserRole(email);
   const id = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const randomPwHash = await bcrypt.hash(crypto.randomUUID(), 10);
   await db.insert(users).values({
@@ -68,9 +71,9 @@ export async function findOrCreateVerifiedUser(params: {
     name: fallbackName,
     email,
     passwordHash: randomPwHash,
-    role: "teacher",
+    role,
     department,
   });
 
-  return { id, name: fallbackName, email, role: "teacher", department };
+  return { id, name: fallbackName, email, role, department };
 }

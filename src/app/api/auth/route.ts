@@ -12,6 +12,7 @@ import {
 } from "@/lib/auth";
 import { verifyEmailDomainExists } from "@/lib/emailValidator";
 import { sendEmailVerificationOtp, verifyEmailOtpCode } from "@/lib/emailOtpService";
+import { getGlobalAppConfig, resolveInitialUserRole } from "@/lib/quotaAndSettings";
 
 function withSessionCookie(res: NextResponse, token: string): NextResponse {
   res.cookies.set(SESSION_COOKIE_NAME, token, {
@@ -120,6 +121,13 @@ export async function POST(req: NextRequest) {
       : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ?? null;
 
     if (purpose === "register") {
+      const appCfg = await getGlobalAppConfig();
+      if (!appCfg.signupsEnabled) {
+        return NextResponse.json(
+          { error: "New account registrations are temporarily paused by the administrator." },
+          { status: 403 }
+        );
+      }
       const name = String(body.name || "").trim();
       const password = String(body.password || "");
       if (name.length < 2) {
@@ -240,7 +248,7 @@ export async function POST(req: NextRequest) {
 
     const passwordHash = await bcrypt.hash(password, 10);
     const id = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const role: "teacher" = "teacher";
+    const role = await resolveInitialUserRole(email);
 
     if (!db) {
       const mem = getInMemoryStore();

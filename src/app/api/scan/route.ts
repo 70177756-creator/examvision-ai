@@ -5,6 +5,7 @@ import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
 import { resolveFastApiUrl } from "@/lib/fastApiUrl";
 import { getCurrentSessionUser } from "@/lib/auth";
+import { consumeUserPageQuota } from "@/lib/quotaAndSettings";
 
 const FASTAPI_URL = resolveFastApiUrl();
 
@@ -13,6 +14,20 @@ export async function POST(req: NextRequest) {
   if (!user) {
     return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
   }
+
+  // Enforce daily free scan quota (10 pages/day) or active subscription monthly limit
+  const quotaCheck = await consumeUserPageQuota(user.id, 1);
+  if (!quotaCheck.allowed) {
+    return NextResponse.json(
+      {
+        error: quotaCheck.error,
+        quotaExceeded: true,
+        quota: quotaCheck.quota,
+      },
+      { status: 402 }
+    );
+  }
+
   const contentType = req.headers.get("content-type") || "";
 
   // 1. Multipart PDF or Image file upload
@@ -59,7 +74,7 @@ export async function POST(req: NextRequest) {
             exam && pages[0]?.warpedDataUrl
               ? await runNvidiaVisionHandwritingOcr(pages[0].warpedDataUrl, exam.questions)
               : null;
-          return NextResponse.json({ pages, ocr: ocrResult });
+          return NextResponse.json({ pages, ocr: ocrResult, quota: quotaCheck.quota });
         }
       } catch {
         // Fallback when FastAPI is offline
@@ -140,6 +155,7 @@ export async function POST(req: NextRequest) {
       pages: [page],
       ocr: ocrResult,
       storedInVercelBlob: blobUpload.storedInBlob,
+      quota: quotaCheck.quota,
     });
   }
 
@@ -213,5 +229,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ pages: [page], ocr: ocrResult, storedInVercelBlob });
+  return NextResponse.json({
+    pages: [page],
+    ocr: ocrResult,
+    storedInVercelBlob,
+    quota: quotaCheck.quota,
+  });
 }

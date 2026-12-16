@@ -7,20 +7,42 @@ import {
   updateSubmissionInDb,
   upsertExamInDb,
 } from "@/lib/dbQueries";
+import {
+  createSubscriptionUpgradeRequest,
+  getGlobalAppConfig,
+  getUserQuotaSnapshot,
+} from "@/lib/quotaAndSettings";
+import { SubscriptionPlanId } from "@/lib/appConfig";
 import { Exam, StudentSubmission } from "@/types/exam";
 
 export async function GET() {
-  const currentUser = await getCurrentSessionUser();
+  const [currentUser, appConfig] = await Promise.all([
+    getCurrentSessionUser(),
+    getGlobalAppConfig(),
+  ]);
   if (!currentUser) {
-    return NextResponse.json({ currentUser: null, exams: [], submissions: [] });
+    return NextResponse.json({
+      currentUser: null,
+      exams: [],
+      submissions: [],
+      quota: null,
+      appConfig,
+    });
   }
 
-  const [exams, submissions] = await Promise.all([
+  const [exams, submissions, quota] = await Promise.all([
     fetchAllExamsFromDb(currentUser.id),
     fetchAllSubmissionsFromDb(currentUser.id),
+    getUserQuotaSnapshot(currentUser.id),
   ]);
 
-  return NextResponse.json({ currentUser, exams, submissions });
+  return NextResponse.json({
+    currentUser,
+    exams,
+    submissions,
+    quota,
+    appConfig,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -42,6 +64,28 @@ export async function POST(req: NextRequest) {
   if (body.action === "delete_exam") {
     await deleteExamFromDb(String(body.examId), currentUser.id);
     return NextResponse.json({ ok: true });
+  }
+
+  if (body.action === "request_plan_upgrade") {
+    const requestedPlan = String(body.requestedPlan || "pro_monthly") as SubscriptionPlanId;
+    const validPlans: SubscriptionPlanId[] = [
+      "free",
+      "pro_monthly",
+      "pro_yearly",
+      "organization",
+    ];
+    if (!validPlans.includes(requestedPlan)) {
+      return NextResponse.json({ error: "Invalid subscription plan." }, { status: 400 });
+    }
+    const created = await createSubscriptionUpgradeRequest({
+      userId: currentUser.id,
+      userEmail: currentUser.email,
+      userName: currentUser.name,
+      requestedPlan,
+      organizationName: body.organizationName,
+      notes: body.notes,
+    });
+    return NextResponse.json({ ok: true, requestId: created.id });
   }
 
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

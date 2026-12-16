@@ -4,10 +4,28 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 body {
   background-color: #FAF8FF;
   color: #191B23;
   font-family: "Instrument Sans", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.vintra-glass-card {
+  backdrop-filter: blur(18px) saturate(1.12);
+  transition: transform 0.24s var(--ease), box-shadow 0.24s var(--ease), border-color 0.24s var(--ease);
+}
+
+.vintra-glass-card:hover {
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.07);
 }
 
 @keyframes captureFlash {
@@ -35,4 +53,43 @@ body {
 
 .animate-scan-laser {
   animation: scanLaser 2.6s ease-in-out infinite;
+}
+
+@keyframes vintraPing {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.88;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+.vintra-ping-dot {
+  position: relative;
+}
+
+.vintra-ping-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1.5px solid #d97706;
+  animation: vintraPing 2.4s var(--ease) infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .vintra-ping-dot::after {
+    display: none !important;
+  }
 }

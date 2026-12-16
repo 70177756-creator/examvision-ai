@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+import { useVintraModalEntrance } from "@/lib/motion";
 import { NavSection } from "@/types/exam";
 
 interface GuideStep {
@@ -165,6 +166,8 @@ const GUIDE_STEPS: GuideStep[] = [
 export function UserGuideModal() {
   const { guideOpen, closeGuide, setActiveSection } = useExamVision();
   const [stepIdx, setStepIdx] = useState(0);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useVintraModalEntrance(cardRef, guideOpen);
 
   if (!guideOpen) return null;
 
@@ -190,7 +193,10 @@ export function UserGuideModal() {
       aria-labelledby="user-guide-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
     >
-      <div className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]">
+      <div
+        ref={cardRef}
+        className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]"
+      >
         {/* Top dark header */}
         <div className="bg-sidebar text-on-sidebar px-6 py-5 flex items-start justify-between gap-4">
           <div className="flex items-start gap-3.5">

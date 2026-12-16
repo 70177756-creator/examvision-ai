@@ -2,6 +2,12 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Exam, NavSection, StudentSubmission } from "@/types/exam";
+import {
+  DEFAULT_APP_CONFIG,
+  GlobalAppConfig,
+  SubscriptionPlanId,
+  UserQuotaSnapshot,
+} from "@/lib/appConfig";
 
 export interface AuthenticatedUser {
   id: string;
@@ -17,6 +23,9 @@ interface ExamVisionContextValue {
   exams: Exam[];
   submissions: StudentSubmission[];
   currentUser: AuthenticatedUser | null;
+  quota: UserQuotaSnapshot | null;
+  setQuota: React.Dispatch<React.SetStateAction<UserQuotaSnapshot | null>>;
+  appConfig: GlobalAppConfig;
   loading: boolean;
   selectedReviewId: string | null;
   setSelectedReviewId: (id: string | null) => void;
@@ -27,6 +36,11 @@ interface ExamVisionContextValue {
   deleteExam: (examId: string) => Promise<void>;
   updateSubmission: (submission: StudentSubmission) => Promise<void>;
   addSubmissionLocal: (submission: StudentSubmission) => void;
+  requestPlanUpgrade: (payload: {
+    requestedPlan: SubscriptionPlanId;
+    organizationName?: string;
+    notes?: string;
+  }) => Promise<boolean>;
   loginOrRegister: (payload: {
     action: "login" | "register" | "login_otp";
     email: string;
@@ -58,6 +72,8 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   const [exams, setExams] = useState<Exam[]>([]);
   const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
+  const [quota, setQuota] = useState<UserQuotaSnapshot | null>(null);
+  const [appConfig, setAppConfig] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [selectedScannerExamId, setSelectedScannerExamId] = useState<string>("");
@@ -68,7 +84,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 3800);
+    }, 4000);
   }, []);
 
   const refreshState = useCallback(async () => {
@@ -79,6 +95,8 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setCurrentUser(data.currentUser || null);
         setExams(data.exams || []);
         setSubmissions(data.submissions || []);
+        setQuota(data.quota || null);
+        if (data.appConfig) setAppConfig(data.appConfig);
         if (data.exams?.length) {
           setSelectedScannerExamId((curr) =>
             curr && data.exams.some((e: Exam) => e.id === curr) ? curr : data.exams[0].id
@@ -96,7 +114,6 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
     refreshState();
   }, [refreshState]);
 
-  // Once signed in: quietly wake the grading service and show the guide on first visit
   useEffect(() => {
     if (!currentUser) return;
     fetch("/api/warmup", { cache: "no-store" }).catch(() => undefined);
@@ -187,6 +204,32 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
     setSubmissions((prev) => [submission, ...prev]);
   }, []);
 
+  const requestPlanUpgrade = useCallback(
+    async (payload: {
+      requestedPlan: SubscriptionPlanId;
+      organizationName?: string;
+      notes?: string;
+    }) => {
+      const res = await fetch("/api/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "request_plan_upgrade",
+          ...payload,
+        }),
+      });
+      if (res.ok) {
+        notify(
+          "Upgrade request submitted! Your plan will activate as soon as it is approved."
+        );
+        return true;
+      }
+      notify("Could not submit upgrade request. Please try again.");
+      return false;
+    },
+    [notify]
+  );
+
   const loginOrRegister = useCallback(
     async (payload: {
       action: "login" | "register" | "login_otp";
@@ -236,6 +279,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
     setCurrentUser(null);
     setExams([]);
     setSubmissions([]);
+    setQuota(null);
     setSelectedReviewId(null);
     setSelectedScannerExamId("");
     setGuideOpen(false);
@@ -250,6 +294,9 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         exams,
         submissions,
         currentUser,
+        quota,
+        setQuota,
+        appConfig,
         loading,
         selectedReviewId,
         setSelectedReviewId,
@@ -260,6 +307,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         deleteExam,
         updateSubmission,
         addSubmissionLocal,
+        requestPlanUpgrade,
         loginOrRegister,
         logout,
         guideOpen,

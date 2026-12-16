@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -18,11 +18,28 @@ import {
   downloadStudentMarksheetPDF,
 } from "@/lib/exportUtils";
 import { QUESTION_TYPE_LABELS } from "@/lib/labels";
+import { useAnimatedNumber, useVintraRiseIn } from "@/lib/motion";
 import { QuestionType } from "@/types/exam";
+
+/** Helper to build a 270-degree SVG arc path (135deg -> 405deg) like Vintra's Varietals donut */
+function describe270Arc(cx: number, cy: number, r: number): string {
+  const startRad = (135 * Math.PI) / 180;
+  const endRad = (405 * Math.PI) / 180;
+  const x1 = cx + r * Math.cos(startRad);
+  const y1 = cy + r * Math.sin(startRad);
+  const x2 = cx + r * Math.cos(endRad);
+  const y2 = cy + r * Math.sin(endRad);
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 1 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
 
 export function AnalyticsExportView() {
   const { exams, submissions, setActiveSection, notify } = useExamVision();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
   const [selectedExamFilter, setSelectedExamFilter] = useState<string>("all");
+  const [hoveredBarIdx, setHoveredBarIdx] = useState<number>(1); // Highlight 'A' band by default
+
+  useVintraRiseIn(containerRef, [selectedExamFilter, submissions.length]);
 
   const filteredSubs = useMemo(
     () =>
@@ -51,23 +68,58 @@ export function AnalyticsExportView() {
     return { avg, median, highest, passRate };
   }, [filteredSubs]);
 
-  const distributionBins = useMemo(() => {
-    const bins = [
-      { label: "90–100% (A+)", min: 90, max: 100.1, count: 0, color: "bg-emerald-600" },
-      { label: "80–89% (A)", min: 80, max: 90, count: 0, color: "bg-light-primary" },
-      { label: "70–79% (B)", min: 70, max: 80, count: 0, color: "bg-sky-500" },
-      { label: "60–69% (C)", min: 60, max: 70, count: 0, color: "bg-amber-500" },
-      { label: "Below 60% (D/F)", min: -1, max: 60, count: 0, color: "bg-rose-600" },
+  const animAvg = useAnimatedNumber(stats.avg, 700, 1);
+  const animMed = useAnimatedNumber(stats.median, 700, 1);
+  const animHigh = useAnimatedNumber(stats.highest, 700, 1);
+  const animPass = useAnimatedNumber(stats.passRate, 700, 0);
+
+  // Vintra-style Interactive Vertical Grade Bars with Sliding Floating Tooltip
+  const gradeColumns = useMemo(() => {
+    const cols = [
+      { short: "A+", band: "90–100%", min: 90, max: 100.1, count: 0 },
+      { short: "A", band: "80–89%", min: 80, max: 90, count: 0 },
+      { short: "B", band: "70–79%", min: 70, max: 80, count: 0 },
+      { short: "C", band: "60–69%", min: 60, max: 70, count: 0 },
+      { short: "D", band: "50–59%", min: 50, max: 60, count: 0 },
+      { short: "F", band: "< 50%", min: -1, max: 50, count: 0 },
     ];
     for (const s of filteredSubs) {
-      const b = bins.find((bin) => s.percentage >= bin.min && s.percentage < bin.max);
+      const b = cols.find((c) => s.percentage >= c.min && s.percentage < c.max);
       if (b) b.count += 1;
     }
-    const maxCount = Math.max(1, ...bins.map((b) => b.count));
-    return bins.map((b) => ({
-      ...b,
-      widthPct: Math.round((b.count / maxCount) * 100),
+    const maxCount = Math.max(1, ...cols.map((c) => c.count));
+    return cols.map((c) => ({
+      ...c,
+      heightPct: Math.max(10, Math.round((c.count / maxCount) * 100)),
     }));
+  }, [filteredSubs]);
+
+  // Concentric 270-degree Arcs by Question Category Accuracy
+  const typeArcs = useMemo(() => {
+    const groups: {
+      type: QuestionType;
+      label: string;
+      color: string;
+      radius: number;
+    }[] = [
+      { type: "MCQ", label: "Multiple Choice", color: "#004AC6", radius: 74 },
+      { type: "SHORT_ANSWER", label: "Short Answer", color: "#006C4A", radius: 56 },
+      { type: "MATH", label: "Math / Numerical", color: "#D97706", radius: 38 },
+    ];
+    return groups.map((g) => {
+      let earned = 0;
+      let possible = 0;
+      for (const s of filteredSubs) {
+        for (const qr of s.questionResults) {
+          if (qr.questionType === g.type) {
+            earned += qr.awardedMarks;
+            possible += qr.maxMarks;
+          }
+        }
+      }
+      const pct = possible > 0 ? Math.round((earned / possible) * 100) : 0;
+      return { ...g, pct, hasData: possible > 0 };
+    });
   }, [filteredSubs]);
 
   const difficultQuestions = useMemo(() => {
@@ -155,10 +207,16 @@ export function AnalyticsExportView() {
     );
   }
 
+  const activeCol = gradeColumns[hoveredBarIdx] || gradeColumns[0];
+  const tooltipLeftPct = ((hoveredBarIdx + 0.5) / gradeColumns.length) * 100;
+
   return (
-    <div className="flex flex-col gap-6">
+    <div ref={containerRef} className="flex flex-col gap-6">
       {/* Filter & Export Action Bar */}
-      <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+      <section
+        data-vintra-rise
+        className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-wrap items-center justify-between gap-4"
+      >
         <div className="flex items-center gap-3">
           <label className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
             Exam:
@@ -211,14 +269,16 @@ export function AnalyticsExportView() {
       {/* Summary Statistics */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
-          { label: "Class Average", value: `${stats.avg.toFixed(1)}%` },
-          { label: "Median Score", value: `${stats.median.toFixed(1)}%` },
-          { label: "Highest Score", value: `${stats.highest.toFixed(1)}%` },
-          { label: "Pass Rate (≥ 50%)", value: `${stats.passRate.toFixed(0)}%` },
-        ].map((kpi) => (
+          { label: "Class Average", value: `${animAvg}%` },
+          { label: "Median Score", value: `${animMed}%` },
+          { label: "Highest Score", value: `${animHigh}%` },
+          { label: "Pass Rate (≥ 50%)", value: `${animPass}%` },
+        ].map((kpi, idx) => (
           <div
             key={kpi.label}
-            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm"
+            data-vintra-rise
+            data-vintra-delay={String(50 + idx * 50)}
+            className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm"
           >
             <span className="text-xs font-semibold text-light-on-surface-variant">
               {kpi.label}
@@ -230,87 +290,223 @@ export function AnalyticsExportView() {
         ))}
       </section>
 
-      {/* Score Distribution & Difficult Questions */}
+      {/* Vintra-Style Interactive Bar Chart + Concentric 270° Arcs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4">
+        {/* Interactive Vertical Bars with Floating Sliding Tooltip */}
+        <section
+          data-vintra-rise
+          data-vintra-delay="140"
+          className="vintra-glass-card lg:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col justify-between gap-4"
+        >
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-light-primary" />
-              <span>Score Distribution</span>
-            </h3>
-            <span className="text-xs text-light-on-surface-variant">
-              {filteredSubs.length} {filteredSubs.length === 1 ? "student" : "students"}
+            <div>
+              <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-light-primary" />
+                <span>Grade Distribution</span>
+              </h3>
+              <p className="text-xs text-light-on-surface-variant">
+                Hover or tap any grade column to inspect student count
+              </p>
+            </div>
+            <span className="text-xs font-mono font-semibold text-light-on-surface-variant">
+              {filteredSubs.length} {filteredSubs.length === 1 ? "paper" : "papers"}
             </span>
           </div>
 
-          <div className="flex flex-col gap-3.5">
-            {distributionBins.map((bin) => (
-              <div key={bin.label} className="flex flex-col gap-1">
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span>{bin.label}</span>
-                  <span className="font-mono">{bin.count}</span>
-                </div>
-                <div className="w-full h-3.5 rounded-full bg-light-surface-container overflow-hidden">
-                  <div
-                    className={`h-full ${bin.color} rounded-full transition-all duration-300`}
-                    style={{ width: `${Math.max(bin.count > 0 ? 8 : 0, bin.widthPct)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
+          <div className="relative pt-10 pb-2 px-2">
+            {/* Sliding Floating Tooltip (transitions left over 0.25s cubic-bezier(.22,1,.36,1)) */}
+            <div
+              style={{
+                left: `${tooltipLeftPct}%`,
+                transform: "translateX(-50%)",
+                transition: "left 0.25s cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+              className="pointer-events-none absolute top-0 z-10 px-3 py-1 rounded-full bg-sidebar text-white text-xs font-semibold whitespace-nowrap shadow-md"
+            >
+              Grade {activeCol.short} ({activeCol.band}) · {activeCol.count}{" "}
+              {activeCol.count === 1 ? "student" : "students"}
+            </div>
+
+            <div className="h-44 grid grid-cols-6 gap-3 items-end border-b border-light-outline-variant pb-2">
+              {gradeColumns.map((col, idx) => {
+                const isHighlighted = idx === hoveredBarIdx;
+                return (
+                  <button
+                    key={col.short}
+                    type="button"
+                    onMouseEnter={() => setHoveredBarIdx(idx)}
+                    onClick={() => setHoveredBarIdx(idx)}
+                    className="h-full flex flex-col justify-end items-center group focus:outline-none"
+                  >
+                    <div
+                      style={{
+                        height: `${col.heightPct}%`,
+                        transition:
+                          "height 0.55s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s",
+                      }}
+                      className={`w-full max-w-[44px] rounded-t-md relative transition-all ${
+                        isHighlighted
+                          ? "bg-gradient-to-b from-blue-500 to-light-primary shadow-[0_0_16px_rgba(0,74,198,0.28)]"
+                          : "bg-light-secondary-container group-hover:bg-blue-200"
+                      }`}
+                    >
+                      {isHighlighted && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-white ring-2 ring-light-primary absolute -top-1.5 left-1/2 -translate-x-1/2" />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-6 gap-3 pt-2 text-center text-xs font-semibold text-light-on-surface-variant">
+              {gradeColumns.map((col, idx) => (
+                <span
+                  key={col.short}
+                  className={idx === hoveredBarIdx ? "text-light-primary font-bold" : ""}
+                >
+                  {col.short}
+                </span>
+              ))}
+            </div>
           </div>
         </section>
 
-        <section className="lg:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3">
-          <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-light-amber" />
-            <span>Hardest Questions &amp; Most Missed Points</span>
-          </h3>
+        {/* Concentric 270-Degree Arcs (Accuracy by Question Type) */}
+        <section
+          data-vintra-rise
+          data-vintra-delay="200"
+          className="vintra-glass-card lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col justify-between gap-4"
+        >
+          <div>
+            <h3 className="text-base font-semibold text-light-on-surface">
+              Accuracy by Question Type
+            </h3>
+            <p className="text-xs text-light-on-surface-variant">
+              Average marks earned across question formats
+            </p>
+          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
-                <tr>
-                  <th className="px-3 py-2.5 font-semibold">Question</th>
-                  <th className="px-3 py-2.5 font-semibold">Average Score</th>
-                  <th className="px-3 py-2.5 font-semibold">Most Missed Point</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-light-outline-variant">
-                {difficultQuestions.slice(0, 6).map((dq) => (
-                  <tr key={dq.key} className="hover:bg-light-surface-container-low">
-                    <td className="px-3 py-2.5">
-                      <div className="font-semibold text-light-on-surface">
-                        Q{dq.qNum} ({QUESTION_TYPE_LABELS[dq.type]}) · {dq.examTitle}
-                      </div>
-                      <div className="text-light-on-surface-variant line-clamp-1">
-                        {dq.prompt}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono font-bold">
-                      <span
-                        className={`px-2 py-0.5 rounded ${
-                          dq.avgAccuracy < 65
-                            ? "bg-light-error-container text-light-on-error-container"
-                            : "bg-light-secondary-container text-light-primary"
-                        }`}
-                      >
-                        {dq.avgAccuracy.toFixed(1)}%
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 text-light-on-surface-variant">
-                      {dq.topMissedCriterion}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="flex items-center justify-around gap-4 py-2">
+            <div className="relative w-44 h-44 shrink-0 flex items-center justify-center">
+              <svg viewBox="0 0 184 184" className="w-full h-full">
+                {typeArcs.map((arc) => {
+                  const d = describe270Arc(92, 92, arc.radius);
+                  return (
+                    <g key={arc.type}>
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke="rgba(25, 27, 35, 0.08)"
+                        strokeWidth={12}
+                        strokeLinecap="round"
+                        pathLength={100}
+                      />
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={arc.color}
+                        strokeWidth={12}
+                        strokeLinecap="round"
+                        pathLength={100}
+                        strokeDasharray={`${Math.min(98, arc.pct)} 100`}
+                        style={{
+                          transition:
+                            "stroke-dasharray 0.8s cubic-bezier(0.22, 1, 0.36, 1)",
+                        }}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                <span className="font-headline text-2xl font-bold tabular-nums">
+                  {animAvg}%
+                </span>
+                <span className="text-[11px] text-light-on-surface-variant">
+                  Overall
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3">
+              {typeArcs.map((arc) => (
+                <div key={arc.type} className="flex flex-col">
+                  <span className="flex items-center gap-2 text-xs text-light-on-surface-variant">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: arc.color }}
+                    />
+                    <span>{arc.label}</span>
+                  </span>
+                  <span className="font-headline text-lg font-bold tabular-nums pl-4">
+                    {arc.hasData ? `${arc.pct}%` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       </div>
 
+      {/* Hardest Questions Leaderboard */}
+      <section
+        data-vintra-rise
+        data-vintra-delay="240"
+        className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-3"
+      >
+        <h3 className="text-base font-semibold text-light-on-surface flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-light-amber" />
+          <span>Hardest Questions &amp; Most Missed Points</span>
+        </h3>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+              <tr>
+                <th className="px-3 py-2.5 font-semibold">Question</th>
+                <th className="px-3 py-2.5 font-semibold">Average Score</th>
+                <th className="px-3 py-2.5 font-semibold">Most Missed Point</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-light-outline-variant">
+              {difficultQuestions.slice(0, 6).map((dq) => (
+                <tr key={dq.key} className="hover:bg-light-surface-container-low">
+                  <td className="px-3 py-2.5">
+                    <div className="font-semibold text-light-on-surface">
+                      Q{dq.qNum} ({QUESTION_TYPE_LABELS[dq.type]}) · {dq.examTitle}
+                    </div>
+                    <div className="text-light-on-surface-variant line-clamp-1">
+                      {dq.prompt}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono font-bold tabular-nums">
+                    <span
+                      className={`px-2 py-0.5 rounded ${
+                        dq.avgAccuracy < 65
+                          ? "bg-light-error-container text-light-on-error-container"
+                          : "bg-light-secondary-container text-light-primary"
+                      }`}
+                    >
+                      {dq.avgAccuracy.toFixed(1)}%
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 text-light-on-surface-variant">
+                    {dq.topMissedCriterion}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Individual Student Marksheets Table */}
-      <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-x-auto shadow-sm">
+      <section
+        data-vintra-rise
+        data-vintra-delay="280"
+        className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-x-auto shadow-sm"
+      >
         <div className="px-5 py-3.5 border-b border-light-outline-variant flex items-center justify-between">
           <h3 className="text-base font-semibold text-light-on-surface">
             Student Marksheets
@@ -339,7 +535,7 @@ export function AnalyticsExportView() {
                   <td className="px-4 py-3 text-light-on-surface-variant">
                     {ex?.title ?? "Exam"}
                   </td>
-                  <td className="px-4 py-3 font-mono font-semibold">
+                  <td className="px-4 py-3 font-mono font-semibold tabular-nums">
                     {sub.totalAwarded.toFixed(1)} / {sub.totalMax.toFixed(1)} (
                     {sub.percentage.toFixed(1)}%)
                   </td>

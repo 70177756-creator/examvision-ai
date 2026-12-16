@@ -5,6 +5,7 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  CreditCard,
   FilePlus2,
   FileUp,
   RefreshCw,
@@ -33,6 +34,9 @@ const STEADY_REQUIRED_MS = 1000;
 export function LiveScannerView() {
   const {
     exams,
+    currentUser,
+    quota,
+    setQuota,
     selectedScannerExamId,
     setSelectedScannerExamId,
     addSubmissionLocal,
@@ -71,6 +75,7 @@ export function LiveScannerView() {
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [answerOcrConf, setAnswerOcrConf] = useState<Record<string, number>>({});
   const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [quotaAlert, setQuotaAlert] = useState<string | null>(null);
   const [isGrading, setIsGrading] = useState(false);
   const [isScanningFile, setIsScanningFile] = useState(false);
 
@@ -221,8 +226,21 @@ export function LiveScannerView() {
             sharpnessScore: (sharpnessMetric ?? 25) * 8.5,
           }),
         });
+        const data = await res.json();
+        if (res.status === 402 || data.quotaExceeded) {
+          if (data.quota) setQuota(data.quota);
+          setQuotaAlert(
+            data.error ||
+              "Daily free scan quota reached. Upgrade your plan to keep scanning."
+          );
+          setScanNotice(null);
+          stopCamera();
+          notify("Free daily scan limit reached — tap Upgrade Plan to continue.");
+          return;
+        }
         if (res.ok) {
-          const data = await res.json();
+          setQuotaAlert(null);
+          if (data.quota) setQuota(data.quota);
           if (data.pages?.length) {
             setScannedPages((prev) => [
               ...prev,
@@ -239,7 +257,7 @@ export function LiveScannerView() {
         busyCapturingRef.current = false;
       }
     },
-    [applyExtractedAnswers, currentExam?.id, notify, scannedPages.length]
+    [applyExtractedAnswers, currentExam?.id, notify, scannedPages.length, setQuota, stopCamera]
   );
 
   useEffect(() => {
@@ -351,14 +369,28 @@ export function LiveScannerView() {
     setIsScanningFile(true);
     setScanNotice("Reading answers from uploaded sheet...");
     try {
+      let addedCount = 0;
       for (const file of Array.from(files)) {
         const fd = new FormData();
         fd.append("file", file);
         if (currentExam?.id) fd.append("examId", currentExam.id);
         const res = await fetch("/api/scan", { method: "POST", body: fd });
+        const data = await res.json();
+        if (res.status === 402 || data.quotaExceeded) {
+          if (data.quota) setQuota(data.quota);
+          setQuotaAlert(
+            data.error ||
+              "Daily free scan quota reached. Upgrade your plan to keep scanning."
+          );
+          setScanNotice(null);
+          notify("Free daily scan limit reached — tap Upgrade Plan to continue.");
+          break;
+        }
         if (res.ok) {
-          const data = await res.json();
+          setQuotaAlert(null);
+          if (data.quota) setQuota(data.quota);
           if (data.pages?.length) {
+            addedCount += data.pages.length;
             setScannedPages((prev) => [
               ...prev,
               ...data.pages.map((p: ScannedPageRecord, idx: number) => ({
@@ -371,7 +403,7 @@ export function LiveScannerView() {
           applyExtractedAnswers(data.ocr);
         }
       }
-      notify(`Added ${files.length} page(s).`);
+      if (addedCount > 0) notify(`Added ${addedCount} page(s).`);
     } finally {
       setIsScanningFile(false);
       e.target.value = "";
@@ -460,6 +492,23 @@ export function LiveScannerView() {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left 7 Cols: Camera Viewfinder + Photo/PDF Upload */}
       <section className="lg:col-span-7 flex flex-col gap-4">
+        {quotaAlert && (
+          <div className="bg-amber-50 border border-amber-300 rounded-md p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 shadow-xs">
+            <div className="flex flex-col gap-0.5 max-w-md">
+              <strong className="text-sm">Scan Limit Reached</strong>
+              <span>{quotaAlert}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSection("pricing")}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container font-semibold text-xs shadow-xs"
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              <span>Upgrade Plan ($10/mo)</span>
+            </button>
+          </div>
+        )}
+
         <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             {!cameraActive ? (
@@ -506,9 +555,19 @@ export function LiveScannerView() {
               />
               <span>Auto-Capture (~1s steady)</span>
             </label>
-            <span className="px-3 py-1 rounded-full bg-sidebar text-white font-mono text-xs font-bold">
+            <span className="px-3 py-1 rounded-full bg-sidebar text-white font-mono text-xs font-bold tabular-nums">
               Pages: {scannedPages.length}
             </span>
+            {quota && currentUser?.role !== "admin" && (
+              <button
+                type="button"
+                onClick={() => setActiveSection("pricing")}
+                className="px-2.5 py-1 rounded-full bg-light-secondary-container text-light-primary font-mono text-[11px] font-bold tabular-nums hover:opacity-90"
+                title="Remaining page scan quota"
+              >
+                {quota.remaining}/{quota.limit} left
+              </button>
+            )}
           </div>
         </div>
 
