@@ -22,9 +22,32 @@ export interface MemorySubscriptionRequest {
   userEmail: string;
   userName: string;
   requestedPlan: SubscriptionPlanId;
+  amountUsd: number;
+  amountPkr: number;
+  paymentMethod: string;
+  transactionId: string;
+  senderAccount: string;
+  receiptUrl: string;
   organizationName: string;
   notes: string;
   status: "pending" | "approved" | "rejected";
+  createdAt: string;
+}
+
+export interface MemoryTrainingSample {
+  id: string;
+  sourceSubmissionId: string;
+  questionId: string;
+  questionType: string;
+  questionPrompt: string;
+  referenceAnswer: string;
+  sanitizedStudentAnswer: string;
+  rubricKeywords: string[];
+  awardedMarks: number;
+  maxMarks: number;
+  normalizedScore: number;
+  teacherVerified: boolean;
+  trainedInModel: boolean;
   createdAt: string;
 }
 
@@ -35,6 +58,7 @@ export interface InMemoryRelationalState {
   submissions: StudentSubmission[];
   appConfig: GlobalAppConfig;
   subscriptionRequests: MemorySubscriptionRequest[];
+  trainingSamples: MemoryTrainingSample[];
 }
 
 const globalForMem = globalThis as unknown as {
@@ -50,6 +74,7 @@ export function getInMemoryStore(): InMemoryRelationalState {
       submissions: [],
       appConfig: JSON.parse(JSON.stringify(DEFAULT_APP_CONFIG)),
       subscriptionRequests: [],
+      trainingSamples: [],
     };
   }
   return globalForMem.__examVisionMemoryState;

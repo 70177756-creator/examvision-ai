@@ -28,15 +28,15 @@ export interface GradedAnswerEvidenceJsonb {
   selectedOption?: string;
 }
 
-// 1. users (teachers/owner admins + subscription & scan quota counters)
+// 1. users
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
-  role: text("role").notNull().default("teacher"), // 'teacher' | 'admin'
+  role: text("role").notNull().default("teacher"),
   department: text("department").notNull().default(""),
-  plan: text("plan").notNull().default("free"), // 'free' | 'pro_monthly' | 'pro_yearly' | 'organization'
+  plan: text("plan").notNull().default("free"),
   dailyPagesUsed: integer("daily_pages_used").notNull().default(0),
   dailyResetDate: text("daily_reset_date").notNull().default(""),
   monthlyPagesUsed: integer("monthly_pages_used").notNull().default(0),
@@ -105,14 +105,14 @@ export const gradedAnswers = pgTable("graded_answers", {
   teacherOverridden: boolean("teacher_overridden").notNull().default(false),
 });
 
-// 6. app_settings (live owner-editable pricing, limits, banners & app switches)
+// 6. app_settings
 export const appSettings = pgTable("app_settings", {
   key: text("key").primaryKey(),
   config: jsonb("config").$type<GlobalAppConfig>().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// 7. subscription_requests (plan upgrade & school subscription requests managed in Owner Console)
+// 7. subscription_requests (with NayaPay payment verification fields)
 export const subscriptionRequests = pgTable("subscription_requests", {
   id: text("id").primaryKey(),
   userId: text("user_id")
@@ -121,8 +121,32 @@ export const subscriptionRequests = pgTable("subscription_requests", {
   userEmail: text("user_email").notNull(),
   userName: text("user_name").notNull(),
   requestedPlan: text("requested_plan").notNull(),
+  amountUsd: doublePrecision("amount_usd").notNull().default(0),
+  amountPkr: doublePrecision("amount_pkr").notNull().default(0),
+  paymentMethod: text("payment_method").notNull().default("NayaPay"),
+  transactionId: text("transaction_id").notNull().default(""),
+  senderAccount: text("sender_account").notNull().default(""),
+  receiptUrl: text("receipt_url").notNull().default(""),
   organizationName: text("organization_name").notNull().default(""),
   notes: text("notes").notNull().default(""),
   status: text("status").notNull().default("pending"), // 'pending' | 'approved' | 'rejected'
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 8. training_samples (PII-scrubbed user-shared & teacher-verified data for continual model training)
+export const trainingSamples = pgTable("training_samples", {
+  id: text("id").primaryKey(),
+  sourceSubmissionId: text("source_submission_id").notNull().default(""),
+  questionId: text("question_id").notNull().default(""),
+  questionType: text("question_type").notNull(),
+  questionPrompt: text("question_prompt").notNull(),
+  referenceAnswer: text("reference_answer").notNull(),
+  sanitizedStudentAnswer: text("sanitized_student_answer").notNull(),
+  rubricKeywords: jsonb("rubric_keywords").$type<string[]>().notNull().default([]),
+  awardedMarks: doublePrecision("awarded_marks").notNull().default(0),
+  maxMarks: doublePrecision("max_marks").notNull().default(5),
+  normalizedScore: doublePrecision("normalized_score").notNull().default(0),
+  teacherVerified: boolean("teacher_verified").notNull().default(false),
+  trainedInModel: boolean("trained_in_model").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

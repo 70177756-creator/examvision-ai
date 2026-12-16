@@ -4,8 +4,11 @@ import React, { useRef, useState } from "react";
 import {
   Building2,
   Check,
+  Copy,
   Crown,
+  ImagePlus,
   Sparkles,
+  Wallet,
   X,
   Zap,
 } from "lucide-react";
@@ -18,15 +21,19 @@ import {
 } from "@/lib/motion";
 
 export function PricingPlansView() {
-  const { appConfig, quota, currentUser, requestPlanUpgrade } = useExamVision();
+  const { appConfig, quota, currentUser, requestPlanUpgrade, notify } = useExamVision();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedPlanModal, setSelectedPlanModal] = useState<SubscriptionPlanId | null>(
     null
   );
+  const [senderAccount, setSenderAccount] = useState("");
+  const [transactionId, setTransactionId] = useState("");
+  const [receiptDataUrl, setReceiptDataUrl] = useState("");
   const [orgName, setOrgName] = useState(currentUser?.department || "");
   const [notes, setNotes] = useState("");
+  const [copiedNum, setCopiedNum] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useVintraRiseIn(containerRef, []);
@@ -39,6 +46,28 @@ export function PricingPlansView() {
     quota && quota.limit > 0 && !isOwner
       ? Math.min(100, Math.round((quota.used / quota.limit) * 100))
       : 0;
+
+  const { plans, paymentReceiver } = appConfig;
+  const pkrRate = paymentReceiver?.usdToPkrRate || 278;
+
+  const getPlanPricing = (planId: SubscriptionPlanId) => {
+    const usd =
+      planId === "pro_monthly"
+        ? plans.pro_monthly.priceUsd
+        : planId === "pro_yearly"
+        ? plans.pro_yearly.priceUsd
+        : planId === "organization"
+        ? plans.organization.priceUsd
+        : 0;
+    const pkr = Math.round(usd * pkrRate);
+    const title =
+      planId === "pro_monthly"
+        ? `${plans.pro_monthly.name} (Monthly)`
+        : planId === "pro_yearly"
+        ? `${plans.pro_yearly.name} (Annual)`
+        : `${plans.organization.name} (Monthly)`;
+    return { usd, pkr, title };
+  };
 
   const handleChoosePlan = (planId: SubscriptionPlanId) => {
     if (planId === "free") return;
@@ -56,23 +85,60 @@ export function PricingPlansView() {
     setSelectedPlanModal(planId);
   };
 
+  const handleCopyAccount = async () => {
+    try {
+      await navigator.clipboard.writeText(paymentReceiver.accountNumber);
+      setCopiedNum(true);
+      notify(`Copied ${paymentReceiver.provider} number ${paymentReceiver.accountNumber}`);
+      setTimeout(() => setCopiedNum(false), 2500);
+    } catch {
+      // clipboard blocked
+    }
+  };
+
+  const handleReceiptFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        setReceiptDataUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPlanModal) return;
+    if (!transactionId.trim()) {
+      notify("Please enter your NayaPay / Raast Transaction ID.");
+      return;
+    }
+    const { usd, pkr } = getPlanPricing(selectedPlanModal);
     setSubmitting(true);
     const ok = await requestPlanUpgrade({
       requestedPlan: selectedPlanModal,
+      amountUsd: usd,
+      amountPkr: pkr,
+      paymentMethod: paymentReceiver.provider || "NayaPay",
+      transactionId: transactionId.trim(),
+      senderAccount: senderAccount.trim(),
+      receiptUrl: receiptDataUrl,
       organizationName: orgName,
       notes,
     });
     setSubmitting(false);
     if (ok) {
       setSelectedPlanModal(null);
+      setTransactionId("");
+      setSenderAccount("");
+      setReceiptDataUrl("");
       setNotes("");
     }
   };
 
-  const { plans } = appConfig;
+  const modalPricing = selectedPlanModal ? getPlanPricing(selectedPlanModal) : null;
 
   return (
     <div ref={containerRef} className="flex flex-col gap-6">
@@ -98,7 +164,8 @@ export function PricingPlansView() {
           <p className="text-sm text-light-on-surface-variant max-w-2xl">
             Every account includes{" "}
             <strong>{plans.free.dailyPageLimit} free page scans per day</strong>. Upgrade
-            anytime for high-volume monthly, annual, or whole-school grading.
+            anytime via <strong>{paymentReceiver.provider || "NayaPay"}</strong> for
+            high-volume monthly, annual, or whole-school grading.
           </p>
         </div>
 
@@ -202,11 +269,17 @@ export function PricingPlansView() {
               </span>
               <Zap className="w-4 h-4 text-light-primary" />
             </div>
-            <div className="flex items-baseline gap-1">
-              <span className="font-headline text-4xl font-bold tabular-nums">
-                ${plans.pro_monthly.priceUsd}
+            <div className="flex flex-col">
+              <div className="flex items-baseline gap-1">
+                <span className="font-headline text-4xl font-bold tabular-nums">
+                  ${plans.pro_monthly.priceUsd}
+                </span>
+                <span className="text-xs text-light-on-surface-variant">/ month</span>
+              </div>
+              <span className="text-[11px] font-semibold text-light-on-surface-variant">
+                ≈ Rs. {Math.round(plans.pro_monthly.priceUsd * pkrRate).toLocaleString()}{" "}
+                via {paymentReceiver.provider}
               </span>
-              <span className="text-xs text-light-on-surface-variant">/ month</span>
             </div>
             <p className="text-xs text-light-on-surface-variant">
               {plans.pro_monthly.tagline}
@@ -234,11 +307,11 @@ export function PricingPlansView() {
           >
             {activePlan === "pro_monthly"
               ? "Active Subscription"
-              : `Subscribe · $${plans.pro_monthly.priceUsd}/mo`}
+              : `Buy Pro · $${plans.pro_monthly.priceUsd}/mo`}
           </button>
         </article>
 
-        {/* 3. Educator Pro Annual ($79/yr — Best Value Highlighted) */}
+        {/* 3. Educator Pro Annual ($79/yr) */}
         <article
           data-vintra-rise
           data-vintra-delay="190"
@@ -263,7 +336,8 @@ export function PricingPlansView() {
                 <span className="text-xs text-light-on-surface-variant">/ year</span>
               </div>
               <span className="text-[11px] font-semibold text-light-emerald">
-                Just ${plans.pro_yearly.monthlyEquivalentUsd.toFixed(2)}/month billed yearly
+                Just ${plans.pro_yearly.monthlyEquivalentUsd.toFixed(2)}/mo · Rs.{" "}
+                {Math.round(plans.pro_yearly.priceUsd * pkrRate).toLocaleString()}
               </span>
             </div>
             <p className="text-xs text-light-on-surface-variant">
@@ -292,7 +366,7 @@ export function PricingPlansView() {
           >
             {activePlan === "pro_yearly"
               ? "Active Subscription"
-              : `Get Yearly · $${plans.pro_yearly.priceUsd}/yr`}
+              : `Buy Annual · $${plans.pro_yearly.priceUsd}/yr`}
           </button>
         </article>
 
@@ -317,7 +391,8 @@ export function PricingPlansView() {
                 <span className="text-xs text-sidebar-muted">/ month</span>
               </div>
               <span className="text-[11px] font-semibold text-sky-300">
-                Or ${plans.organization.yearlyPriceUsd}/year for the whole school
+                ≈ Rs. {Math.round(plans.organization.priceUsd * pkrRate).toLocaleString()}{" "}
+                / mo · or ${plans.organization.yearlyPriceUsd}/yr
               </span>
             </div>
             <p className="text-xs text-sidebar-muted">{plans.organization.tagline}</p>
@@ -345,30 +420,25 @@ export function PricingPlansView() {
           >
             {activePlan === "organization"
               ? "Active School Plan"
-              : "Activate School Plan"}
+              : "Buy School Plan"}
           </button>
         </article>
       </section>
 
-      {/* Blur-and-Scale Plan Upgrade Modal */}
-      {selectedPlanModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+      {/* NayaPay Direct Payment Modal */}
+      {selectedPlanModal && modalPricing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4">
           <div
             ref={modalRef}
-            className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-md w-full p-6 flex flex-col gap-4"
+            className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-lg w-full p-6 flex flex-col gap-4 max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-light-primary">
-                  Plan Upgrade
+                <span className="text-[11px] font-bold uppercase tracking-wider text-light-emerald">
+                  Direct {paymentReceiver.provider} Checkout
                 </span>
                 <h3 className="font-headline text-lg font-bold text-light-on-surface">
-                  Activate{" "}
-                  {selectedPlanModal === "pro_monthly"
-                    ? `${plans.pro_monthly.name} ($${plans.pro_monthly.priceUsd}/mo)`
-                    : selectedPlanModal === "pro_yearly"
-                    ? `${plans.pro_yearly.name} ($${plans.pro_yearly.priceUsd}/yr)`
-                    : `${plans.organization.name} ($${plans.organization.priceUsd}/mo)`}
+                  {modalPricing.title}
                 </h3>
               </div>
               <button
@@ -380,39 +450,155 @@ export function PricingPlansView() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmitRequest} className="flex flex-col gap-3.5">
+            {/* NayaPay Receiver Card (`Muhammad Saim` · `03288537102`) */}
+            <div className="rounded-md bg-sidebar text-on-sidebar p-4 border border-slate-700 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400">
+                  <Wallet className="w-4 h-4" />
+                  <span>Pay via {paymentReceiver.provider} / Raast / IBFT</span>
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono text-xs font-bold">
+                  ${modalPricing.usd} USD · Rs. {modalPricing.pkr.toLocaleString()}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-sidebar-surface p-3 rounded border border-slate-700/80">
+                <div className="flex flex-col">
+                  <span className="text-[10px] uppercase tracking-wider text-sidebar-muted">
+                    Account Title
+                  </span>
+                  <span className="text-sm font-bold text-white">
+                    {paymentReceiver.accountName}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col">
+                    <span className="text-[10px] uppercase tracking-wider text-sidebar-muted">
+                      {paymentReceiver.provider} Number
+                    </span>
+                    <span className="text-sm font-mono font-bold text-sky-300">
+                      {paymentReceiver.accountNumber}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyAccount}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-semibold transition-colors"
+                  >
+                    {copiedNum ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-sidebar-muted leading-relaxed">
+                {paymentReceiver.instructions}
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmitRequest} className="flex flex-col gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-semibold">
+                    Transaction ID (TID / Reference) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={transactionId}
+                    onChange={(e) => setTransactionId(e.target.value)}
+                    placeholder="e.g. NP-849201743"
+                    className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono focus:outline-none focus:border-light-primary"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-semibold">
+                    Your Sender Name / Phone *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={senderAccount}
+                    onChange={(e) => setSenderAccount(e.target.value)}
+                    placeholder="e.g. 0300-1234567"
+                    className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
+                  />
+                </div>
+              </div>
+
+              {selectedPlanModal === "organization" && (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs font-semibold">
+                    School or Organization Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={orgName}
+                    onChange={(e) => setOrgName(e.target.value)}
+                    placeholder="e.g. City Grammar School"
+                    className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
+                  />
+                </div>
+              )}
+
               <div className="flex flex-col gap-1">
                 <label className="text-xs font-semibold">
-                  School or Organization Name{" "}
-                  {selectedPlanModal !== "organization" && (
-                    <span className="font-normal text-light-outline">(optional)</span>
+                  Payment Screenshot{" "}
+                  <span className="font-normal text-light-outline">
+                    (optional — speeds up verification)
+                  </span>
+                </label>
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-xs font-semibold cursor-pointer">
+                    <ImagePlus className="w-4 h-4 text-light-primary" />
+                    <span>
+                      {receiptDataUrl ? "Receipt Attached ✓" : "Attach Receipt Screenshot"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleReceiptFile}
+                      className="hidden"
+                    />
+                  </label>
+                  {receiptDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setReceiptDataUrl("")}
+                      className="text-xs text-light-error hover:underline"
+                    >
+                      Remove
+                    </button>
                   )}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="text-xs font-semibold">
+                  Note <span className="font-normal text-light-outline">(optional)</span>
                 </label>
                 <input
                   type="text"
-                  required={selectedPlanModal === "organization"}
-                  value={orgName}
-                  onChange={(e) => setOrgName(e.target.value)}
-                  placeholder="e.g. Beaconhouse / City Grammar School"
-                  className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <label className="text-xs font-semibold">
-                  Billing / Payment Note{" "}
-                  <span className="font-normal text-light-outline">(optional)</span>
-                </label>
-                <textarea
-                  rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Any billing preference, invoice email, or number of teachers..."
+                  placeholder="Optional note for your subscription..."
                   className="px-3 py-2 rounded border border-light-outline-variant text-sm focus:outline-none focus:border-light-primary"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-light-outline-variant">
                 <button
                   type="button"
                   onClick={() => setSelectedPlanModal(null)}
@@ -423,9 +609,9 @@ export function PricingPlansView() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold shadow-sm disabled:opacity-60"
+                  className="px-4 py-2.5 rounded bg-light-emerald text-white hover:opacity-95 text-xs font-semibold shadow-sm disabled:opacity-60"
                 >
-                  {submitting ? "Submitting..." : "Confirm Upgrade Request"}
+                  {submitting ? "Submitting Payment..." : "Submit NayaPay Payment"}
                 </button>
               </div>
             </form>

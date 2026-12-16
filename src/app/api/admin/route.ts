@@ -7,6 +7,7 @@ import {
   questions,
   submissions,
   subscriptionRequests,
+  trainingSamples,
   users,
 } from "@/db/schema";
 import {
@@ -17,6 +18,7 @@ import {
 import { GlobalAppConfig, SubscriptionPlanId } from "@/lib/appConfig";
 import { getInMemoryStore } from "@/lib/inMemoryStore";
 import { getGlobalAppConfig, saveGlobalAppConfig } from "@/lib/quotaAndSettings";
+import { triggerIncrementalModelTraining } from "@/lib/continualLearning";
 
 async function requireAdminOrCheckZeroAdmins() {
   const user = await getCurrentSessionUser();
@@ -114,18 +116,21 @@ export async function GET() {
           }))
         ),
         subscriptionRequests: mem.subscriptionRequests,
+        trainingSamples: mem.trainingSamples,
       },
     });
   }
 
-  const [userRows, examRows, questionRows, subRows, gaRows, reqRows] = await Promise.all([
-    db.select().from(users).orderBy(desc(users.createdAt)),
-    db.select().from(exams).orderBy(desc(exams.createdAt)),
-    db.select().from(questions),
-    db.select().from(submissions).orderBy(desc(submissions.createdAt)),
-    db.select().from(gradedAnswers),
-    db.select().from(subscriptionRequests).orderBy(desc(subscriptionRequests.createdAt)),
-  ]);
+  const [userRows, examRows, questionRows, subRows, gaRows, reqRows, tsRows] =
+    await Promise.all([
+      db.select().from(users).orderBy(desc(users.createdAt)),
+      db.select().from(exams).orderBy(desc(exams.createdAt)),
+      db.select().from(questions),
+      db.select().from(submissions).orderBy(desc(submissions.createdAt)),
+      db.select().from(gradedAnswers),
+      db.select().from(subscriptionRequests).orderBy(desc(subscriptionRequests.createdAt)),
+      db.select().from(trainingSamples).orderBy(desc(trainingSamples.createdAt)).limit(500),
+    ]);
 
   return NextResponse.json({
     appConfig,
@@ -185,10 +190,29 @@ export async function GET() {
         userEmail: r.userEmail,
         userName: r.userName,
         requestedPlan: r.requestedPlan,
+        amountUsd: r.amountUsd,
+        amountPkr: r.amountPkr,
+        paymentMethod: r.paymentMethod,
+        transactionId: r.transactionId,
+        senderAccount: r.senderAccount,
+        receiptUrl: r.receiptUrl,
         organizationName: r.organizationName,
         notes: r.notes,
         status: r.status,
         createdAt: r.createdAt.toISOString(),
+      })),
+      trainingSamples: tsRows.map((t) => ({
+        id: t.id,
+        questionType: t.questionType,
+        questionPrompt: t.questionPrompt,
+        referenceAnswer: t.referenceAnswer,
+        sanitizedStudentAnswer: t.sanitizedStudentAnswer,
+        awardedMarks: t.awardedMarks,
+        maxMarks: t.maxMarks,
+        normalizedScore: t.normalizedScore,
+        teacherVerified: t.teacherVerified,
+        trainedInModel: t.trainedInModel,
+        createdAt: t.createdAt.toISOString(),
       })),
     },
   });
@@ -246,10 +270,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Owner privileges required." }, { status: 403 });
   }
 
-  // 1. Update Global App Config (Pricing, Limits, Banners, Switches)
+  // 1. Update Global App Config (Pricing, Limits, NayaPay Receiver, Model Flags, Banners)
   if (action === "save_app_config") {
     const saved = await saveGlobalAppConfig(body.config as GlobalAppConfig);
     return NextResponse.json({ ok: true, appConfig: saved });
+  }
+
+  // 1b. Trigger Continual Model Training on User-Shared Data
+  if (action === "train_model_now") {
+    const result = await triggerIncrementalModelTraining();
+    return NextResponse.json(result);
   }
 
   // 2. Direct User Row Edit (role, plan, quota reset, custom limit, name, department)
@@ -396,6 +426,8 @@ export async function POST(req: NextRequest) {
         mem.submissions = mem.submissions.filter((x) => x.id !== targetId);
       if (table === "subscriptionRequests")
         mem.subscriptionRequests = mem.subscriptionRequests.filter((x) => x.id !== targetId);
+      if (table === "trainingSamples")
+        mem.trainingSamples = mem.trainingSamples.filter((x) => x.id !== targetId);
       return NextResponse.json({ ok: true });
     }
 
@@ -408,6 +440,8 @@ export async function POST(req: NextRequest) {
       await db.delete(gradedAnswers).where(eq(gradedAnswers.id, targetId));
     else if (table === "subscriptionRequests")
       await db.delete(subscriptionRequests).where(eq(subscriptionRequests.id, targetId));
+    else if (table === "trainingSamples")
+      await db.delete(trainingSamples).where(eq(trainingSamples.id, targetId));
     else {
       return NextResponse.json({ error: "Unknown table name." }, { status: 400 });
     }

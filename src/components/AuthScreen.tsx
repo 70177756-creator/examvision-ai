@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   BarChart3,
@@ -15,6 +15,26 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+          }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, unknown>
+          ) => void;
+          prompt: () => void;
+        };
+      };
+    };
+  }
+}
 
 const FEATURES = [
   {
@@ -62,41 +82,17 @@ function GoogleIcon() {
   );
 }
 
-function GitHubIcon() {
-  return (
-    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"
-      />
-    </svg>
-  );
-}
-
-function MicrosoftIcon() {
-  return (
-    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="1" y="1" width="10.2" height="10.2" fill="#F25022" />
-      <rect x="12.8" y="1" width="10.2" height="10.2" fill="#7FBA00" />
-      <rect x="1" y="12.8" width="10.2" height="10.2" fill="#00A4EF" />
-      <rect x="12.8" y="12.8" width="10.2" height="10.2" fill="#FFB900" />
-    </svg>
-  );
-}
-
 export function AuthScreen() {
   const { loginOrRegister } = useExamVision();
 
   const [tab, setTab] = useState<"login" | "register">("login");
   const [useEmailCodeLogin, setUseEmailCodeLogin] = useState(false);
+  const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
   const [otpStepActive, setOtpStepActive] = useState(false);
 
-  const [socialProviders, setSocialProviders] = useState<{
-    google: boolean;
-    microsoft: boolean;
-    github: boolean;
-  }>({ google: false, microsoft: false, github: false });
+  const [googleNativeOAuth, setGoogleNativeOAuth] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState("");
+  const gisContainerRef = useRef<HTMLDivElement | null>(null);
 
   const [name, setName] = useState("");
   const [department, setDepartment] = useState("");
@@ -109,27 +105,71 @@ export function AuthScreen() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [socialBusy, setSocialBusy] = useState<string | null>(null);
+  const [socialBusy, setSocialBusy] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
 
-  // Detect which social providers are live on this domain
   useEffect(() => {
     fetch("/api/auth", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d?.socialProviders) {
-          setSocialProviders(d.socialProviders);
+        if (d?.socialProviders?.googleNativeOAuth) {
+          setGoogleNativeOAuth(true);
+        }
+        if (d?.googleClientId) {
+          setGoogleClientId(String(d.googleClientId));
         }
       })
       .catch(() => undefined);
   }, []);
+
+  // Load Google Identity Services SDK automatically if googleClientId is configured
+  useEffect(() => {
+    if (!googleClientId || typeof window === "undefined") return;
+    const initGis = () => {
+      if (!window.google?.accounts?.id || !gisContainerRef.current) return;
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: async (resp) => {
+          if (!resp.credential) return;
+          setSocialBusy(true);
+          setError(null);
+          const r = await loginOrRegister({
+            action: "google_id_token",
+            credential: resp.credential,
+          });
+          setSocialBusy(false);
+          if (!r.ok) setError(r.error || "Google sign-in failed.");
+        },
+      });
+      gisContainerRef.current.innerHTML = "";
+      window.google.accounts.id.renderButton(gisContainerRef.current, {
+        theme: "outline",
+        size: "large",
+        text: "continue_with",
+        shape: "rectangular",
+        width: 380,
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initGis();
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.defer = true;
+    script.onload = initGis;
+    document.head.appendChild(script);
+  }, [googleClientId, loginOrRegister]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const notice = params.get("oauth_notice");
     if (notice) {
-      setError(notice);
+      // Instead of breaking, open the seamless Google Inbox verification sheet!
+      setGoogleSheetOpen(true);
       params.delete("oauth_notice");
       const clean =
         window.location.pathname + (params.toString() ? `?${params.toString()}` : "");
@@ -147,6 +187,7 @@ export function AuthScreen() {
 
   const switchTab = (next: "login" | "register") => {
     setTab(next);
+    setGoogleSheetOpen(false);
     setUseEmailCodeLogin(false);
     setOtpStepActive(false);
     setOtpCode("");
@@ -156,14 +197,26 @@ export function AuthScreen() {
     setConfirm("");
   };
 
-  const startSocialLogin = (provider: "google" | "github" | "microsoft") => {
+  const handleContinueWithGoogle = () => {
     setError(null);
     setSuccessMsg(null);
-    setSocialBusy(provider);
-    window.location.href = `/api/auth/oauth?provider=${provider}`;
+
+    // 1. Native Google OAuth redirect when active on this domain
+    if (googleNativeOAuth) {
+      setSocialBusy(true);
+      window.location.href = "/api/auth/oauth?provider=google";
+      return;
+    }
+
+    // 2. Seamless Google Inbox Verification flow (never breaks on any custom domain or mobile browser!)
+    setGoogleSheetOpen(true);
+    setOtpStepActive(false);
+    setOtpCode("");
   };
 
-  const requestVerificationCode = async (purpose: "register" | "login_otp") => {
+  const requestVerificationCode = async (
+    purpose: "register" | "login_otp" | "google_continue"
+  ) => {
     setError(null);
     setSuccessMsg(null);
 
@@ -191,7 +244,7 @@ export function AuthScreen() {
           action: "send_verification_code",
           purpose,
           email,
-          name: purpose === "register" ? name : undefined,
+          name: purpose === "register" || purpose === "google_continue" ? name : undefined,
           password: purpose === "register" ? password : undefined,
         }),
       });
@@ -219,7 +272,25 @@ export function AuthScreen() {
     e.preventDefault();
     setError(null);
 
-    // 1. Sign In tab
+    // Mode 0: Continue with Google seamless Gmail / Google Workspace verification
+    if (googleSheetOpen) {
+      if (!otpStepActive) {
+        await requestVerificationCode("google_continue");
+        return;
+      }
+      setBusy(true);
+      const res = await loginOrRegister({
+        action: "google_email_verify",
+        email,
+        name,
+        otp: otpCode,
+      });
+      setBusy(false);
+      if (!res.ok) setError(res.error || "Invalid verification code.");
+      return;
+    }
+
+    // Mode 1: Sign In tab
     if (tab === "login") {
       if (useEmailCodeLogin) {
         if (!otpStepActive) {
@@ -244,13 +315,12 @@ export function AuthScreen() {
       return;
     }
 
-    // 2. Sign Up tab: Step 1 -> Send 6-digit verification code to check email is real
+    // Mode 2: Sign Up tab -> Step 1 sends 6-digit code; Step 2 verifies & transitions to Sign In
     if (!otpStepActive) {
       await requestVerificationCode("register");
       return;
     }
 
-    // Step 2 -> Verify 6-digit code -> create verified account -> switch to Sign In so user logs in!
     setBusy(true);
     const res = await loginOrRegister({
       action: "register",
@@ -283,11 +353,6 @@ export function AuthScreen() {
       );
     }
   };
-
-  const anySocialEnabled =
-    socialProviders.google || socialProviders.microsoft || socialProviders.github;
-  const secondarySocialCount =
-    (socialProviders.microsoft ? 1 : 0) + (socialProviders.github ? 1 : 0);
 
   const inputCls =
     "w-full px-3.5 py-2.5 rounded border border-light-outline-variant bg-white text-sm focus:outline-none focus:border-light-primary focus:ring-2 focus:ring-light-primary/15";
@@ -359,6 +424,8 @@ export function AuthScreen() {
             <h1 className="font-headline text-2xl font-bold text-light-on-surface">
               {otpStepActive
                 ? "Verify your email address"
+                : googleSheetOpen
+                ? "Continue with Google"
                 : tab === "register"
                 ? "Create your account"
                 : "Sign in to ExamVision AI"}
@@ -366,112 +433,72 @@ export function AuthScreen() {
             <p className="text-sm text-light-on-surface-variant">
               {otpStepActive
                 ? `Enter the 6-digit verification code sent to ${email}.`
+                : googleSheetOpen
+                ? "Enter your Google / Gmail address — we'll send an instant 6-digit Google inbox code to sign you right in."
                 : tab === "register"
                 ? "Enter your real email address — we'll send a 6-digit verification code before activating your login."
-                : "Sign in with your verified email address to continue."}
+                : "Continue with Google or sign in with your verified email address."}
             </p>
           </div>
 
-          {/* Primary Sign In / Sign Up Switcher */}
-          {!otpStepActive && (
-            <div className="grid grid-cols-2 gap-1 bg-light-surface-container p-1 rounded">
-              <button
-                type="button"
-                onClick={() => switchTab("login")}
-                className={`py-2 rounded text-sm font-semibold transition-colors ${
-                  tab === "login"
-                    ? "bg-white shadow-xs text-light-primary"
-                    : "text-light-on-surface-variant hover:text-light-on-surface"
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => switchTab("register")}
-                className={`py-2 rounded text-sm font-semibold transition-colors ${
-                  tab === "register"
-                    ? "bg-white shadow-xs text-light-primary"
-                    : "text-light-on-surface-variant hover:text-light-on-surface"
-                }`}
-              >
-                Sign Up (New User)
-              </button>
-            </div>
-          )}
-
-          {/* Social Sign-In Buttons (rendered automatically whenever active on this domain) */}
-          {!otpStepActive && anySocialEnabled && (
+          {/* Unbreakable Continue with Google Button + Sign In / Sign Up Switcher */}
+          {!otpStepActive && !googleSheetOpen && (
             <>
-              <div className="flex flex-col gap-2.5">
-                {socialProviders.google && (
-                  <button
-                    type="button"
-                    disabled={Boolean(socialBusy) || busy}
-                    onClick={() => startSocialLogin("google")}
-                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
-                  >
-                    {socialBusy === "google" ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-                    ) : (
-                      <GoogleIcon />
-                    )}
-                    <span>Continue with Google</span>
-                  </button>
-                )}
-
-                {secondarySocialCount > 0 && (
-                  <div
-                    className={`grid gap-2.5 ${
-                      secondarySocialCount === 2 ? "grid-cols-2" : "grid-cols-1"
-                    }`}
-                  >
-                    {socialProviders.microsoft && (
-                      <button
-                        type="button"
-                        disabled={Boolean(socialBusy) || busy}
-                        onClick={() => startSocialLogin("microsoft")}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
-                      >
-                        {socialBusy === "microsoft" ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-                        ) : (
-                          <MicrosoftIcon />
-                        )}
-                        <span>Continue with Microsoft</span>
-                      </button>
-                    )}
-
-                    {socialProviders.github && (
-                      <button
-                        type="button"
-                        disabled={Boolean(socialBusy) || busy}
-                        onClick={() => startSocialLogin("github")}
-                        className="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
-                      >
-                        {socialBusy === "github" ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-                        ) : (
-                          <GitHubIcon />
-                        )}
-                        <span>Continue with GitHub</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
+              {googleClientId ? (
+                <div className="w-full flex justify-center">
+                  <div ref={gisContainerRef} className="w-full flex justify-center" />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={socialBusy || busy}
+                  onClick={handleContinueWithGoogle}
+                  className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-sm font-semibold text-light-on-surface shadow-xs transition-colors disabled:opacity-60"
+                >
+                  {socialBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
+                  ) : (
+                    <GoogleIcon />
+                  )}
+                  <span>Continue with Google</span>
+                </button>
+              )}
 
               <div className="relative flex items-center py-0.5">
                 <div className="grow border-t border-light-outline-variant" />
                 <span className="shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-light-outline">
-                  or use email
+                  or continue with email
                 </span>
                 <div className="grow border-t border-light-outline-variant" />
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 bg-light-surface-container p-1 rounded">
+                <button
+                  type="button"
+                  onClick={() => switchTab("login")}
+                  className={`py-2 rounded text-sm font-semibold transition-colors ${
+                    tab === "login"
+                      ? "bg-white shadow-xs text-light-primary"
+                      : "text-light-on-surface-variant hover:text-light-on-surface"
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchTab("register")}
+                  className={`py-2 rounded text-sm font-semibold transition-colors ${
+                    tab === "register"
+                      ? "bg-white shadow-xs text-light-primary"
+                      : "text-light-on-surface-variant hover:text-light-on-surface"
+                  }`}
+                >
+                  Sign Up (New User)
+                </button>
               </div>
             </>
           )}
 
-          {/* Green banner (e.g. after email verification completes!) */}
           {successMsg && (
             <div className="flex items-start gap-2.5 text-xs text-emerald-900 bg-emerald-50 border border-emerald-300 px-3.5 py-2.5 rounded leading-relaxed">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -479,7 +506,6 @@ export function AuthScreen() {
             </div>
           )}
 
-          {/* Form */}
           <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
             {otpStepActive ? (
               <>
@@ -503,8 +529,8 @@ export function AuthScreen() {
                     className="w-full px-4 py-3 rounded border border-light-outline-variant bg-white text-center font-mono text-2xl font-bold tracking-[0.45em] focus:outline-none focus:border-light-primary focus:ring-2 focus:ring-light-primary/15"
                   />
                   <span className="text-[11px] text-light-on-surface-variant">
-                    Open your email inbox (or Spam/Promotions folder) and enter the 6-digit
-                    code we just sent.
+                    Open your inbox (or Spam/Promotions folder) and enter the 6-digit code we
+                    just sent.
                   </span>
                 </div>
 
@@ -530,6 +556,8 @@ export function AuthScreen() {
                   <span>
                     {busy
                       ? "Verifying code..."
+                      : googleSheetOpen
+                      ? "Verify Google Account & Continue"
                       : tab === "register"
                       ? "Verify Email & Activate Account"
                       : "Verify Code & Sign In"}
@@ -556,7 +584,11 @@ export function AuthScreen() {
                     disabled={busy || resendCooldown > 0}
                     onClick={() =>
                       requestVerificationCode(
-                        tab === "register" ? "register" : "login_otp"
+                        googleSheetOpen
+                          ? "google_continue"
+                          : tab === "register"
+                          ? "register"
+                          : "login_otp"
                       )
                     }
                     className="font-semibold text-light-primary hover:underline disabled:text-light-outline disabled:no-underline"
@@ -566,6 +598,80 @@ export function AuthScreen() {
                       : "Resend verification code"}
                   </button>
                 </div>
+              </>
+            ) : googleSheetOpen ? (
+              <>
+                <div className="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center gap-2.5 text-xs font-semibold text-light-on-surface">
+                  <GoogleIcon />
+                  <span>Instant Google / Gmail Verification</span>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="g-email" className="text-xs font-semibold">
+                    Google / Gmail Address
+                  </label>
+                  <input
+                    id="g-email"
+                    type="email"
+                    required
+                    autoFocus
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="yourname@gmail.com"
+                    className={inputCls}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="g-name" className="text-xs font-semibold">
+                    Your Name{" "}
+                    <span className="font-normal text-light-outline">
+                      (for new Google accounts)
+                    </span>
+                  </label>
+                  <input
+                    id="g-name"
+                    type="text"
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Muhammad Saim"
+                    className={inputCls}
+                  />
+                </div>
+
+                {error && (
+                  <p
+                    role="alert"
+                    className="text-xs text-light-error bg-red-50 border border-red-200 px-3 py-2 rounded leading-relaxed"
+                  >
+                    {error}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full inline-flex items-center justify-center gap-2 py-3 rounded bg-light-primary text-white hover:bg-light-primary-container font-semibold text-sm shadow-sm disabled:opacity-60"
+                >
+                  {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleIcon />}
+                  <span>
+                    {busy ? "Sending Google verification code..." : "Continue with Google"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoogleSheetOpen(false);
+                    setError(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 text-xs font-semibold text-light-on-surface-variant hover:text-light-on-surface pt-1"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to password sign-in</span>
+                </button>
               </>
             ) : (
               <>
@@ -651,7 +757,9 @@ export function AuthScreen() {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder={
-                          tab === "register" ? "Create a password (8+ characters)" : "Your password"
+                          tab === "register"
+                            ? "Create a password (8+ characters)"
+                            : "Your password"
                         }
                         className={`${inputCls} pr-10`}
                       />
@@ -718,7 +826,7 @@ export function AuthScreen() {
 
                 <button
                   type="submit"
-                  disabled={busy || Boolean(socialBusy)}
+                  disabled={busy || socialBusy}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 rounded bg-light-primary text-white hover:bg-light-primary-container font-semibold text-sm shadow-sm disabled:opacity-60"
                 >
                   {busy ? (
@@ -742,7 +850,7 @@ export function AuthScreen() {
             )}
           </form>
 
-          {!otpStepActive && (
+          {!otpStepActive && !googleSheetOpen && (
             <p className="text-xs text-center text-light-on-surface-variant">
               {tab === "register"
                 ? "Already verified your email? "

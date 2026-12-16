@@ -2,10 +2,13 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BrainCircuit,
   Check,
   Database,
   DollarSign,
+  Download,
   Edit3,
+  ExternalLink,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -13,8 +16,10 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
@@ -29,14 +34,15 @@ import {
   useVintraRiseIn,
 } from "@/lib/motion";
 
-type AdminTab = "database" | "settings" | "requests";
+type AdminTab = "database" | "requests" | "training" | "settings";
 type DbTableName =
   | "users"
   | "exams"
   | "questions"
   | "submissions"
   | "gradedAnswers"
-  | "subscriptionRequests";
+  | "subscriptionRequests"
+  | "trainingSamples";
 
 interface AdminPayload {
   appConfig: GlobalAppConfig;
@@ -96,9 +102,28 @@ interface AdminPayload {
       userEmail: string;
       userName: string;
       requestedPlan: string;
+      amountUsd: number;
+      amountPkr: number;
+      paymentMethod: string;
+      transactionId: string;
+      senderAccount: string;
+      receiptUrl: string;
       organizationName: string;
       notes: string;
       status: string;
+      createdAt: string;
+    }[];
+    trainingSamples: {
+      id: string;
+      questionType: string;
+      questionPrompt: string;
+      referenceAnswer: string;
+      sanitizedStudentAnswer: string;
+      awardedMarks: number;
+      maxMarks: number;
+      normalizedScore: number;
+      teacherVerified: boolean;
+      trainedInModel: boolean;
       createdAt: string;
     }[];
   };
@@ -110,7 +135,8 @@ const TABLE_LABELS: Record<DbTableName, string> = {
   questions: "Questions",
   submissions: "Submissions",
   gradedAnswers: "Graded Answers",
-  subscriptionRequests: "Plan Requests",
+  subscriptionRequests: "NayaPay Payments",
+  trainingSamples: "Training Samples",
 };
 
 export function OwnerAdminView() {
@@ -124,12 +150,14 @@ export function OwnerAdminView() {
   const [accessCode, setAccessCode] = useState("");
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>("database");
+  const [activeTab, setActiveTab] = useState<AdminTab>("requests");
   const [selectedTable, setSelectedTable] = useState<DbTableName>("users");
   const [searchQuery, setSearchQuery] = useState("");
   const [adminData, setAdminData] = useState<AdminPayload | null>(null);
   const [configDraft, setConfigDraft] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
   const [busyAction, setBusyAction] = useState(false);
+  const [trainingBusy, setTrainingBusy] = useState(false);
+  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
 
   const [editingRow, setEditingRow] = useState<{
     table: DbTableName;
@@ -199,7 +227,7 @@ export function OwnerAdminView() {
         notify(data.error || "Could not delete record.");
         return;
       }
-      notify(`Deleted record ${id} from ${TABLE_LABELS[table]}.`);
+      notify(`Deleted record from ${TABLE_LABELS[table]}.`);
       await Promise.all([fetchAdminData(), refreshState()]);
     } finally {
       setBusyAction(false);
@@ -217,6 +245,7 @@ export function OwnerAdminView() {
       submissions: "update_submission",
       gradedAnswers: "update_graded_answer",
       subscriptionRequests: "handle_subscription_request",
+      trainingSamples: "delete_row",
     };
 
     try {
@@ -238,17 +267,19 @@ export function OwnerAdminView() {
     }
   };
 
-  const handleSaveAppConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveAppConfig = async (
+    nextCfg: GlobalAppConfig = configDraft,
+    customMsg = "Live app settings & NayaPay details saved!"
+  ) => {
     setBusyAction(true);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save_app_config", config: configDraft }),
+        body: JSON.stringify({ action: "save_app_config", config: nextCfg }),
       });
       if (res.ok) {
-        notify("Live app settings & subscription limits updated!");
+        notify(customMsg);
         await Promise.all([fetchAdminData(), refreshState()]);
       }
     } finally {
@@ -274,8 +305,8 @@ export function OwnerAdminView() {
       if (res.ok) {
         notify(
           decision === "approved"
-            ? "Approved & activated user subscription!"
-            : "Marked request as rejected."
+            ? "Verified NayaPay payment & activated Pro subscription!"
+            : "Marked payment request as rejected."
         );
         await Promise.all([fetchAdminData(), refreshState()]);
       }
@@ -284,27 +315,89 @@ export function OwnerAdminView() {
     }
   };
 
+  const handleTrainModelNow = async () => {
+    setTrainingBusy(true);
+    try {
+      const res = await fetch("/api/admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "train_model_now" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        notify(data.message || "Model training completed on user-shared data!");
+        await Promise.all([fetchAdminData(), refreshState()]);
+      }
+    } finally {
+      setTrainingBusy(false);
+    }
+  };
+
+  const handleExportTrainingJsonl = () => {
+    const samples = adminData?.tables.trainingSamples || [];
+    const lines = samples.map((s) =>
+      JSON.stringify({
+        question_type: s.questionType,
+        question: s.questionPrompt,
+        reference_answer: s.referenceAnswer,
+        student_answer: s.sanitizedStudentAnswer,
+        normalized_score: s.normalizedScore,
+        teacher_verified: s.teacherVerified,
+      })
+    );
+    const blob = new Blob([lines.join("\n")], { type: "application/jsonl" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `examvision_user_training_data_${new Date().toISOString().slice(0, 10)}.jsonl`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`Exported ${samples.length} anonymized training records (.jsonl).`);
+  };
+
   const tables = adminData?.tables;
   const totalUsers = tables?.users.length ?? 0;
   const paidUsers =
     tables?.users.filter((u) => u.plan && u.plan !== "free").length ?? 0;
-  const estimatedMrr = useMemo(() => {
+
+  const approvedRevenuePkr = useMemo(() => {
     if (!tables) return 0;
-    return tables.users.reduce((sum, u) => {
-      if (u.plan === "pro_monthly") return sum + configDraft.plans.pro_monthly.priceUsd;
-      if (u.plan === "pro_yearly")
-        return sum + configDraft.plans.pro_yearly.priceUsd / 12;
-      if (u.plan === "organization") return sum + configDraft.plans.organization.priceUsd;
-      return sum;
-    }, 0);
-  }, [tables, configDraft]);
+    return tables.subscriptionRequests
+      .filter((r) => r.status === "approved")
+      .reduce((acc, r) => acc + Number(r.amountPkr || 0), 0);
+  }, [tables]);
+
+  const approvedRevenueUsd = useMemo(() => {
+    if (!tables) return 0;
+    return tables.subscriptionRequests
+      .filter((r) => r.status === "approved")
+      .reduce((acc, r) => acc + Number(r.amountUsd || 0), 0);
+  }, [tables]);
+
   const pendingReqCount =
     tables?.subscriptionRequests.filter((r) => r.status === "pending").length ?? 0;
 
+  const totalDbRows = useMemo(() => {
+    if (!tables) return 0;
+    return (
+      tables.users.length +
+      tables.exams.length +
+      tables.questions.length +
+      tables.submissions.length +
+      tables.gradedAnswers.length +
+      tables.trainingSamples.length
+    );
+  }, [tables]);
+  const estDbMb = Number(((totalDbRows * 1.8) / 1024).toFixed(2)); // vs 512 MB Neon free allowance
+
   const animUsers = useAnimatedNumber(totalUsers, 650, 0);
   const animPaid = useAnimatedNumber(paidUsers, 650, 0);
-  const animMrr = useAnimatedNumber(estimatedMrr, 750, 0);
-  const animPapers = useAnimatedNumber(tables?.submissions.length ?? 0, 750, 0);
+  const animPkr = useAnimatedNumber(approvedRevenuePkr, 750, 0);
+  const animSamples = useAnimatedNumber(
+    2530 + (tables?.trainingSamples.length ?? 0),
+    750,
+    0
+  );
 
   const filteredTableRows = useMemo(() => {
     if (!tables) return [];
@@ -390,6 +483,9 @@ export function OwnerAdminView() {
             <Users className="w-4 h-4 text-light-primary" />
           </div>
           <p className="font-headline text-3xl font-bold tabular-nums">{animUsers}</p>
+          <span className="text-[11px] text-light-emerald font-semibold">
+            {animPaid} Pro / School active
+          </span>
         </article>
 
         <article
@@ -398,10 +494,16 @@ export function OwnerAdminView() {
           className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Paid Subscribers</span>
-            <Check className="w-4 h-4 text-light-emerald" />
+            <span>NayaPay Collected</span>
+            <Wallet className="w-4 h-4 text-light-emerald" />
           </div>
-          <p className="font-headline text-3xl font-bold tabular-nums">{animPaid}</p>
+          <p className="font-headline text-2xl font-bold tabular-nums">
+            Rs. {Number(animPkr).toLocaleString()}
+          </p>
+          <span className="text-[11px] text-light-on-surface-variant truncate">
+            ${approvedRevenueUsd.toFixed(0)} → {configDraft.paymentReceiver.accountName} (
+            {configDraft.paymentReceiver.accountNumber})
+          </span>
         </article>
 
         <article
@@ -410,10 +512,15 @@ export function OwnerAdminView() {
           className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Est. Monthly Revenue</span>
+            <span>Model &amp; DB Cost</span>
             <DollarSign className="w-4 h-4 text-light-emerald" />
           </div>
-          <p className="font-headline text-3xl font-bold tabular-nums">${animMrr}</p>
+          <p className="font-headline text-3xl font-bold text-light-emerald tabular-nums">
+            $0.00
+          </p>
+          <span className="text-[11px] text-light-on-surface-variant">
+            Self-Trained Model · DB {estDbMb} / 512 MB free
+          </span>
         </article>
 
         <article
@@ -422,10 +529,15 @@ export function OwnerAdminView() {
           className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
         >
           <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Total Graded Papers</span>
-            <Database className="w-4 h-4 text-light-primary" />
+            <span>Model Training Corpus</span>
+            <BrainCircuit className="w-4 h-4 text-light-primary" />
           </div>
-          <p className="font-headline text-3xl font-bold tabular-nums">{animPapers}</p>
+          <p className="font-headline text-3xl font-bold tabular-nums">
+            {Number(animSamples).toLocaleString()}
+          </p>
+          <span className="text-[11px] text-light-primary font-semibold">
+            {configDraft.continualTrainingMode ? "Training Mode: LIVE" : "Training Paused"}
+          </span>
         </article>
       </section>
 
@@ -436,6 +548,37 @@ export function OwnerAdminView() {
         className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-3 shadow-sm flex flex-wrap items-center justify-between gap-3"
       >
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("requests")}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
+              activeTab === "requests"
+                ? "bg-light-primary text-white"
+                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
+            }`}
+          >
+            <Wallet className="w-4 h-4" />
+            <span>NayaPay Approvals &amp; Cost Ledger</span>
+            {pendingReqCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-bold">
+                {pendingReqCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("training")}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
+              activeTab === "training"
+                ? "bg-light-primary text-white"
+                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
+            }`}
+          >
+            <BrainCircuit className="w-4 h-4" />
+            <span>Model Training Mode</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab("database")}
@@ -459,25 +602,7 @@ export function OwnerAdminView() {
             }`}
           >
             <Settings className="w-4 h-4" />
-            <span>Live App &amp; Pricing Settings</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("requests")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
-              activeTab === "requests"
-                ? "bg-light-primary text-white"
-                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4" />
-            <span>Subscription Requests</span>
-            {pendingReqCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-bold">
-                {pendingReqCount}
-              </span>
-            )}
+            <span>Live App &amp; NayaPay Settings</span>
           </button>
         </div>
 
@@ -487,11 +612,391 @@ export function OwnerAdminView() {
           className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-light-outline-variant text-xs font-semibold hover:bg-light-surface-container-low"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-          <span>Refresh Database</span>
+          <span>Refresh</span>
         </button>
       </div>
 
-      {/* TAB 1: Live Database Explorer & Direct Row Editor */}
+      {/* TAB 1: NayaPay Payment Approvals & Self-Trained Model / Storage Cost Ledger */}
+      {activeTab === "requests" && tables && (
+        <div className="flex flex-col gap-5">
+          {/* Revenue & Infrastructure Usage Ledger */}
+          <section
+            data-vintra-rise
+            className="bg-sidebar text-on-sidebar rounded-md p-5 border border-slate-800 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-4"
+          >
+            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
+              <span className="text-[11px] uppercase tracking-wider text-emerald-400 font-bold">
+                1. Receiving Account (100% Direct)
+              </span>
+              <p className="text-base font-bold text-white">
+                {configDraft.paymentReceiver.provider} ·{" "}
+                {configDraft.paymentReceiver.accountName}
+              </p>
+              <p className="text-sm font-mono text-sky-300 font-bold">
+                {configDraft.paymentReceiver.accountNumber}
+              </p>
+              <span className="text-[11px] text-sidebar-muted">
+                All Pro &amp; School payments arrive directly in your NayaPay wallet.
+              </span>
+            </div>
+
+            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
+              <span className="text-[11px] uppercase tracking-wider text-sky-400 font-bold">
+                2. Grading Model Cost
+              </span>
+              <p className="text-base font-bold text-white">
+                {configDraft.preferSelfTrainedModelOnly
+                  ? "Self-Trained ExamVision Model ($0.00)"
+                  : "Hybrid Self-Trained + External API"}
+              </p>
+              <span className="text-[11px] text-sidebar-muted">
+                Using our own Kaggle GPU-trained model means $0 per-paper grading token fees.
+              </span>
+            </div>
+
+            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
+              <span className="text-[11px] uppercase tracking-wider text-amber-300 font-bold">
+                3. Database &amp; Scan Storage
+              </span>
+              <p className="text-base font-bold text-white">
+                {estDbMb} MB / 512 MB Free Tier
+              </p>
+              <span className="text-[11px] text-sidebar-muted">
+                {totalDbRows} database rows stored · $0.00 storage bill owed right now.
+              </span>
+            </div>
+          </section>
+
+          {/* NayaPay Payment Verification Queue */}
+          <section
+            data-vintra-rise
+            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
+          >
+            <h3 className="font-headline text-base font-bold">
+              Incoming NayaPay Subscription Payments ({tables.subscriptionRequests.length})
+            </h3>
+            {tables.subscriptionRequests.length === 0 ? (
+              <p className="text-sm text-light-on-surface-variant py-6 text-center">
+                No NayaPay subscription payments submitted yet. When a teacher buys Pro,
+                their Transaction ID and receipt will appear here for 1-click approval.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {tables.subscriptionRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="flex flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm">{req.userName}</span>
+                        <span className="text-xs font-mono text-light-on-surface-variant">
+                          ({req.userEmail})
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-[11px] font-bold uppercase">
+                          {req.requestedPlan}
+                        </span>
+                        {req.amountPkr > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-light-emerald font-mono text-[11px] font-bold">
+                            Rs. {req.amountPkr.toLocaleString()} (${req.amountUsd})
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 text-xs text-light-on-surface-variant">
+                        <span>
+                          <strong>{req.paymentMethod || "NayaPay"} TID:</strong>{" "}
+                          <code className="px-1.5 py-0.5 rounded bg-white border border-light-outline-variant font-bold text-light-on-surface">
+                            {req.transactionId || "—"}
+                          </code>
+                        </span>
+                        {req.senderAccount && (
+                          <span>
+                            <strong>Sender:</strong> {req.senderAccount}
+                          </span>
+                        )}
+                        {req.organizationName && (
+                          <span>
+                            <strong>School:</strong> {req.organizationName}
+                          </span>
+                        )}
+                      </div>
+
+                      {req.notes && (
+                        <span className="text-xs text-light-on-surface-variant">
+                          Note: {req.notes}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {req.receiptUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setReceiptPreviewUrl(req.receiptUrl)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 text-light-primary" />
+                          <span>View Receipt</span>
+                        </button>
+                      )}
+
+                      {req.status === "pending" ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => handleSubscriptionDecision(req.id, "approved")}
+                            className="px-3.5 py-1.5 rounded bg-light-emerald text-white text-xs font-semibold shadow-xs"
+                          >
+                            Verify Payment &amp; Activate Plan
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => handleSubscriptionDecision(req.id, "rejected")}
+                            className="px-3 py-1.5 rounded border border-red-200 text-light-error text-xs font-semibold"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase ${
+                            req.status === "approved"
+                              ? "bg-emerald-100 text-light-emerald"
+                              : "bg-red-100 text-light-error"
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: Continual Model Training Studio (Learn from User-Shared Data) */}
+      {activeTab === "training" && tables && (
+        <div className="flex flex-col gap-5">
+          <section
+            data-vintra-rise
+            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-5"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-light-outline-variant pb-4">
+              <div className="flex flex-col gap-1 max-w-2xl">
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-light-emerald text-xs font-bold">
+                    {configDraft.continualTrainingMode
+                      ? "● Training Mode Active"
+                      : "○ Training Mode Paused"}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-xs font-bold">
+                    {configDraft.preferSelfTrainedModelOnly
+                      ? "Self-Trained Model Only ($0 Cost)"
+                      : "Hybrid Mode"}
+                  </span>
+                </div>
+                <h3 className="font-headline text-lg font-bold text-light-on-surface">
+                  Continual Learning from User-Shared &amp; Teacher-Verified Papers
+                </h3>
+                <p className="text-xs text-light-on-surface-variant leading-relaxed">
+                  Every graded paper — and every teacher mark correction or approval — is
+                  automatically stripped of student names &amp; roll numbers and added to
+                  your training dataset to continuously sharpen grading accuracy.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportTrainingJsonl}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
+                >
+                  <Download className="w-4 h-4 text-light-primary" />
+                  <span>Export Dataset (.jsonl)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={trainingBusy}
+                  onClick={handleTrainModelNow}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs sm:text-sm font-semibold shadow-sm disabled:opacity-60"
+                >
+                  {trainingBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>
+                    {trainingBusy
+                      ? "Training Live Model..."
+                      : "Train Model Now on User Data"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Training Controls & Live Metrics */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded border border-light-outline-variant bg-light-surface-container-low flex flex-col gap-3">
+                <label className="inline-flex items-start gap-2.5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={configDraft.continualTrainingMode}
+                    onChange={(e) => {
+                      const next = {
+                        ...configDraft,
+                        continualTrainingMode: e.target.checked,
+                      };
+                      setConfigDraft(next);
+                      handleSaveAppConfig(
+                        next,
+                        e.target.checked
+                          ? "Continual Training Mode enabled!"
+                          : "Continual Training Mode paused."
+                      );
+                    }}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong>Continual Training Mode (Recommended):</strong> Automatically
+                    collect anonymized answers &amp; teacher mark overrides to train and
+                    calibrate our model.
+                  </span>
+                </label>
+
+                <label className="inline-flex items-start gap-2.5 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={configDraft.preferSelfTrainedModelOnly}
+                    onChange={(e) => {
+                      const next = {
+                        ...configDraft,
+                        preferSelfTrainedModelOnly: e.target.checked,
+                      };
+                      setConfigDraft(next);
+                      handleSaveAppConfig(
+                        next,
+                        e.target.checked
+                          ? "Switched to 100% Self-Trained Model ($0 external grading cost)!"
+                          : "Enabled optional external LLM rationale."
+                      );
+                    }}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong>Use Our Self-Trained Model Only ($0 Token Cost):</strong> Run
+                    grading strictly on our own trained ML model without paying external
+                    LLM grading APIs.
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
+                    User Samples Collected
+                  </span>
+                  <span className="font-headline text-2xl font-bold tabular-nums">
+                    {tables.trainingSamples.length}
+                  </span>
+                  <span className="text-[10px] text-light-emerald font-semibold">
+                    {tables.trainingSamples.filter((s) => s.teacherVerified).length}{" "}
+                    teacher-verified
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
+                    Model Error (MAE)
+                  </span>
+                  <span className="font-headline text-2xl font-bold tabular-nums">
+                    {configDraft.lastModelMetrics?.mae?.toFixed(3) ?? "0.518"}
+                  </span>
+                  <span className="text-[10px] text-light-on-surface-variant">
+                    Lower is better
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
+                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
+                    Model Fit (R²)
+                  </span>
+                  <span className="font-headline text-2xl font-bold tabular-nums">
+                    {configDraft.lastModelMetrics?.r2?.toFixed(3) ?? "0.440"}
+                  </span>
+                  <span className="text-[10px] text-light-primary font-semibold">
+                    2,530 base + user data
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Latest Anonymized User-Shared Training Samples */}
+            <div className="flex flex-col gap-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
+                Recent Anonymized User Training Samples ({tables.trainingSamples.length})
+              </h4>
+              {tables.trainingSamples.length === 0 ? (
+                <p className="text-xs text-light-on-surface-variant py-4 text-center bg-light-surface rounded border border-light-outline-variant">
+                  Training Mode is active! As soon as teachers grade or approve papers,
+                  anonymized training pairs will appear here automatically.
+                </p>
+              ) : (
+                <div className="overflow-x-auto border border-light-outline-variant rounded">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+                      <tr>
+                        <th className="px-3 py-2">Type</th>
+                        <th className="px-3 py-2">Question</th>
+                        <th className="px-3 py-2">Anonymized Student Answer</th>
+                        <th className="px-3 py-2">Score</th>
+                        <th className="px-3 py-2">Quality</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-light-outline-variant">
+                      {tables.trainingSamples.slice(0, 12).map((ts) => (
+                        <tr key={ts.id}>
+                          <td className="px-3 py-2 font-mono font-bold">
+                            {ts.questionType}
+                          </td>
+                          <td className="px-3 py-2 max-w-[200px] truncate">
+                            {ts.questionPrompt}
+                          </td>
+                          <td className="px-3 py-2 max-w-[260px] truncate">
+                            {ts.sanitizedStudentAnswer}
+                          </td>
+                          <td className="px-3 py-2 font-mono">
+                            {ts.awardedMarks}/{ts.maxMarks}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                ts.teacherVerified
+                                  ? "bg-emerald-100 text-light-emerald"
+                                  : "bg-light-surface-container text-light-on-surface-variant"
+                              }`}
+                            >
+                              {ts.teacherVerified ? "Teacher Verified (3x weight)" : "Auto Graded"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: Live Database Explorer & Direct Row Editor */}
       {activeTab === "database" && tables && (
         <section
           data-vintra-rise
@@ -566,21 +1071,22 @@ export function OwnerAdminView() {
                         ))}
                         <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            {selectedTable !== "subscriptionRequests" && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEditingRow({
-                                    table: selectedTable,
-                                    data: { ...row, resetUsage: false },
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-primary/10 text-light-primary hover:bg-light-primary hover:text-white font-semibold transition-colors"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
-                            )}
+                            {selectedTable !== "subscriptionRequests" &&
+                              selectedTable !== "trainingSamples" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingRow({
+                                      table: selectedTable,
+                                      data: { ...row, resetUsage: false },
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-primary/10 text-light-primary hover:bg-light-primary hover:text-white font-semibold transition-colors"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
                             <button
                               type="button"
                               disabled={busyAction}
@@ -602,20 +1108,23 @@ export function OwnerAdminView() {
         </section>
       )}
 
-      {/* TAB 2: Live App & Pricing Settings */}
+      {/* TAB 4: Live App, NayaPay Receiver & Pricing Settings */}
       {activeTab === "settings" && (
         <form
           data-vintra-rise
-          onSubmit={handleSaveAppConfig}
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSaveAppConfig();
+          }}
           className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-light-outline-variant pb-4">
             <div>
               <h3 className="font-headline text-lg font-bold text-light-on-surface">
-                Live Application &amp; Subscription Controls
+                Live Application, NayaPay &amp; Subscription Controls
               </h3>
               <p className="text-xs text-light-on-surface-variant">
-                Changes saved here apply immediately across the entire live app without
+                Changes saved here apply immediately across the live app without
                 redeploying.
               </p>
             </div>
@@ -629,11 +1138,87 @@ export function OwnerAdminView() {
             </button>
           </div>
 
-          {/* Global Switches & Announcement Banner */}
+          {/* NayaPay Direct Payment Account Settings */}
+          <div className="p-4 rounded-md border border-emerald-200 bg-emerald-50/40 grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-semibold">Payment Wallet / Bank</label>
+              <input
+                type="text"
+                value={configDraft.paymentReceiver.provider}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    paymentReceiver: {
+                      ...prev.paymentReceiver,
+                      provider: e.target.value,
+                    },
+                  }))
+                }
+                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-semibold"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-semibold">Account Title / Owner Name</label>
+              <input
+                type="text"
+                value={configDraft.paymentReceiver.accountName}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    paymentReceiver: {
+                      ...prev.paymentReceiver,
+                      accountName: e.target.value,
+                    },
+                  }))
+                }
+                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-semibold"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-semibold">Account / Wallet Number</label>
+              <input
+                type="text"
+                value={configDraft.paymentReceiver.accountNumber}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    paymentReceiver: {
+                      ...prev.paymentReceiver,
+                      accountNumber: e.target.value,
+                    },
+                  }))
+                }
+                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-mono font-bold"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-semibold">USD → PKR Exchange Rate</label>
+              <input
+                type="number"
+                min={1}
+                value={configDraft.paymentReceiver.usdToPkrRate}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    paymentReceiver: {
+                      ...prev.paymentReceiver,
+                      usdToPkrRate: Number(e.target.value) || 278,
+                    },
+                  }))
+                }
+                className="px-3 py-2 rounded border border-light-outline-variant text-sm bg-white font-mono"
+              />
+            </div>
+          </div>
+
+          {/* Global Switches, Announcement Banner & Optional Google Client ID */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="md:col-span-2 flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <label className="text-xs font-semibold">
-                Global Top Announcement Banner (leave blank to hide)
+                Global Top Announcement Banner (optional)
               </label>
               <input
                 type="text"
@@ -644,8 +1229,26 @@ export function OwnerAdminView() {
                     announcementBanner: e.target.value,
                   }))
                 }
-                placeholder="e.g. Midterm Exam Season Discount: 34% off Annual Educator Pro!"
+                placeholder="e.g. Exam Season Offer: 34% off Annual Pro!"
                 className="px-3 py-2 rounded border border-light-outline-variant text-sm"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-xs font-semibold">
+                Google OAuth Client ID (optional — enables 1-tap Google popup)
+              </label>
+              <input
+                type="text"
+                value={configDraft.googleClientId || ""}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    googleClientId: e.target.value.trim(),
+                  }))
+                }
+                placeholder="xxxx.apps.googleusercontent.com"
+                className="px-3 py-2 rounded border border-light-outline-variant text-xs font-mono"
               />
             </div>
 
@@ -681,7 +1284,6 @@ export function OwnerAdminView() {
 
           {/* Plan Prices & Page Limits */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Free */}
             <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
               <h4 className="text-sm font-bold">Free Starter</h4>
               <div className="flex flex-col gap-1">
@@ -707,7 +1309,6 @@ export function OwnerAdminView() {
               </div>
             </div>
 
-            {/* Monthly */}
             <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
               <h4 className="text-sm font-bold">Educator Pro (Monthly)</h4>
               <div className="flex flex-col gap-1">
@@ -754,7 +1355,6 @@ export function OwnerAdminView() {
               </div>
             </div>
 
-            {/* Yearly */}
             <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
               <h4 className="text-sm font-bold">Educator Pro (Yearly)</h4>
               <div className="flex flex-col gap-1">
@@ -803,7 +1403,6 @@ export function OwnerAdminView() {
               </div>
             </div>
 
-            {/* Organization */}
             <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
               <h4 className="text-sm font-bold">School &amp; Organization</h4>
               <div className="grid grid-cols-2 gap-2">
@@ -873,146 +1472,36 @@ export function OwnerAdminView() {
               </div>
             </div>
           </div>
-
-          {/* Optional Direct Payment / Checkout Links */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-light-outline-variant pt-4">
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">
-                Monthly Checkout Link (optional Stripe / Payoneer URL)
-              </label>
-              <input
-                type="url"
-                value={configDraft.checkoutUrls.pro_monthly}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    checkoutUrls: {
-                      ...prev.checkoutUrls,
-                      pro_monthly: e.target.value,
-                    },
-                  }))
-                }
-                placeholder="https://buy.stripe.com/..."
-                className="px-3 py-2 rounded border border-light-outline-variant text-xs font-mono"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">
-                Annual Checkout Link (optional)
-              </label>
-              <input
-                type="url"
-                value={configDraft.checkoutUrls.pro_yearly}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    checkoutUrls: {
-                      ...prev.checkoutUrls,
-                      pro_yearly: e.target.value,
-                    },
-                  }))
-                }
-                placeholder="https://buy.stripe.com/..."
-                className="px-3 py-2 rounded border border-light-outline-variant text-xs font-mono"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">
-                Organization Checkout Link (optional)
-              </label>
-              <input
-                type="url"
-                value={configDraft.checkoutUrls.organization}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    checkoutUrls: {
-                      ...prev.checkoutUrls,
-                      organization: e.target.value,
-                    },
-                  }))
-                }
-                placeholder="https://buy.stripe.com/..."
-                className="px-3 py-2 rounded border border-light-outline-variant text-xs font-mono"
-              />
-            </div>
-          </div>
         </form>
       )}
 
-      {/* TAB 3: Subscription Upgrade Requests */}
-      {activeTab === "requests" && tables && (
-        <section
-          data-vintra-rise
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
+      {/* Receipt Image Preview Modal */}
+      {receiptPreviewUrl && (
+        <div
+          onClick={() => setReceiptPreviewUrl(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
         >
-          <h3 className="font-headline text-base font-bold">
-            Teacher &amp; School Subscription Requests ({tables.subscriptionRequests.length})
-          </h3>
-          {tables.subscriptionRequests.length === 0 ? (
-            <p className="text-sm text-light-on-surface-variant py-6 text-center">
-              No subscription upgrade requests yet.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {tables.subscriptionRequests.map((req) => (
-                <div
-                  key={req.id}
-                  className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-wrap items-center justify-between gap-4"
-                >
-                  <div className="flex flex-col gap-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm">{req.userName}</span>
-                      <span className="text-xs font-mono text-light-on-surface-variant">
-                        ({req.userEmail})
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-[11px] font-bold uppercase">
-                        {req.requestedPlan}
-                      </span>
-                    </div>
-                    {req.organizationName && (
-                      <span className="text-xs text-light-on-surface-variant">
-                        Organization: <strong>{req.organizationName}</strong>
-                      </span>
-                    )}
-                    {req.notes && (
-                      <span className="text-xs text-light-on-surface-variant">
-                        Note: {req.notes}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {req.status === "pending" ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => handleSubscriptionDecision(req.id, "approved")}
-                          className="px-3.5 py-1.5 rounded bg-light-emerald text-white text-xs font-semibold shadow-xs"
-                        >
-                          Approve &amp; Activate Plan
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() => handleSubscriptionDecision(req.id, "rejected")}
-                          className="px-3 py-1.5 rounded border border-red-200 text-light-error text-xs font-semibold"
-                        >
-                          Reject
-                        </button>
-                      </>
-                    ) : (
-                      <span className="px-2.5 py-1 rounded-full bg-light-surface-container text-xs font-bold uppercase">
-                        {req.status}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-lg p-4 max-w-lg w-full flex flex-col gap-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold">NayaPay Payment Receipt</span>
+              <button
+                type="button"
+                onClick={() => setReceiptPreviewUrl(null)}
+                className="p-1 rounded hover:bg-light-surface-container-low"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-          )}
-        </section>
+            <img
+              src={receiptPreviewUrl}
+              alt="Payment Receipt"
+              className="max-h-[72vh] w-full object-contain rounded border border-light-outline-variant"
+            />
+          </div>
+        </div>
       )}
 
       {/* Direct Row Edit Modal */}

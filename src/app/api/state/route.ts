@@ -4,9 +4,12 @@ import {
   deleteExamFromDb,
   fetchAllExamsFromDb,
   fetchAllSubmissionsFromDb,
+  fetchExamByIdFromDb,
   updateSubmissionInDb,
   upsertExamInDb,
 } from "@/lib/dbQueries";
+import { recordSubmissionTrainingSamples } from "@/lib/continualLearning";
+import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import {
   createSubscriptionUpgradeRequest,
   getGlobalAppConfig,
@@ -77,11 +80,28 @@ export async function POST(req: NextRequest) {
     if (!validPlans.includes(requestedPlan)) {
       return NextResponse.json({ error: "Invalid subscription plan." }, { status: 400 });
     }
+    let receiptUrl = String(body.receiptUrl || "").trim();
+    if (receiptUrl.startsWith("data:image")) {
+      const uploaded = await uploadScanToVercelBlob(
+        receiptUrl,
+        `nayapay-receipt-${currentUser.id}`,
+        "image/jpeg"
+      );
+      if (uploaded.storedInBlob) {
+        receiptUrl = uploaded.url;
+      }
+    }
     const created = await createSubscriptionUpgradeRequest({
       userId: currentUser.id,
       userEmail: currentUser.email,
       userName: currentUser.name,
       requestedPlan,
+      amountUsd: body.amountUsd ? Number(body.amountUsd) : undefined,
+      amountPkr: body.amountPkr ? Number(body.amountPkr) : undefined,
+      paymentMethod: body.paymentMethod,
+      transactionId: body.transactionId,
+      senderAccount: body.senderAccount,
+      receiptUrl,
       organizationName: body.organizationName,
       notes: body.notes,
     });
@@ -106,6 +126,9 @@ export async function PATCH(req: NextRequest) {
     if (!persisted) {
       return NextResponse.json({ error: "Paper not found." }, { status: 404 });
     }
+    fetchExamByIdFromDb(persisted.examId, currentUser.id)
+      .then((ex) => recordSubmissionTrainingSamples(persisted, ex, true))
+      .catch(() => undefined);
     return NextResponse.json({ ok: true, submission: persisted });
   }
 

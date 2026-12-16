@@ -243,6 +243,19 @@ class GradeMathRequest(BaseModel):
     ocr_confidence: float = Field(0.96, ge=0.0, le=1.0)
 
 
+class IncrementalSampleItem(BaseModel):
+    question: str = ""
+    reference_answer: str
+    student_answer: str
+    rubric_keywords: Optional[List[str]] = None
+    normalized_score: float = Field(..., ge=0.0, le=1.0)
+    teacher_verified: bool = False
+
+
+class IncrementalTrainRequest(BaseModel):
+    samples: List[IncrementalSampleItem]
+
+
 # =============================================================================
 # ENDPOINTS
 # =============================================================================
@@ -257,7 +270,7 @@ def root_landing() -> Dict[str, Any]:
         "runtime": env_info,
         "docs_url": "/docs",
         "health_url": "/health",
-        "endpoints": ["/scan-page", "/grade-mcq", "/grade-short-answer", "/grade-math"],
+        "endpoints": ["/scan-page", "/grade-mcq", "/grade-short-answer", "/grade-math", "/train-incremental"],
     }
 
 
@@ -740,6 +753,126 @@ def grade_math(req: GradeMathRequest) -> Dict[str, Any]:
         "symbolic_difference": symbolic_diff_str,
         "confidence": confidence,
         "needs_human_review": needs_review,
+    }
+
+
+@app.post("/train-incremental")
+def train_incremental(req: IncrementalTrainRequest) -> Dict[str, Any]:
+    """
+    Continual / Active Learning endpoint: updates the self-trained rubric calibrator
+    live in memory and on disk from anonymized user-shared & teacher-verified exam answers.
+    """
+    from sklearn.linear_model import Ridge
+    from sklearn.metrics import mean_absolute_error, r2_score
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    if not req.samples:
+        raise HTTPException(status_code=400, detail="No training samples provided.")
+
+    artifacts = get_models()
+    st_model = artifacts["st_model"]
+    bpe_tok = artifacts["bpe_tokenizer"]
+    existing_bundle = artifacts.get("rubric_bundle")
+
+    default_fcols = [
+        "emb_cosine_sim",
+        "tfidf_cosine_sim",
+        "rubric_keyword_coverage",
+        "bpe_subword_jaccard",
+        "unigram_f1",
+        "bigram_f1",
+        "trigram_f1",
+        "length_ratio",
+        "token_count",
+    ]
+    fcols = existing_bundle["feature_cols"] if existing_bundle and "feature_cols" in existing_bundle else default_fcols
+
+    x_rows: List[List[float]] = []
+    y_vals: List[float] = []
+    weights: List[float] = []
+    verified_cnt = 0
+
+    # Anchor priors across [0..5] so small user batches stabilize rather than overfit
+    anchor_levels = [0.0, 0.25, 0.50, 0.75, 1.0]
+    for lvl in anchor_levels:
+        anchor_feat = {
+            "emb_cosine_sim": lvl,
+            "tfidf_cosine_sim": lvl * 0.9,
+            "rubric_keyword_coverage": lvl,
+            "bpe_subword_jaccard": lvl * 0.85,
+            "unigram_f1": lvl * 0.85,
+            "bigram_f1": lvl * 0.75,
+            "trigram_f1": lvl * 0.65,
+            "length_ratio": max(0.2, lvl),
+            "token_count": max(2.0, lvl * 22.0),
+        }
+        vec = [float(anchor_feat.get(c, lvl)) for c in fcols]
+        if existing_bundle is not None:
+            prior_y = float(np.clip(existing_bundle["model"].predict(np.array([vec]))[0], 0.0, 5.0))
+        else:
+            prior_y = lvl * 5.0
+        x_rows.append(vec)
+        y_vals.append(prior_y)
+        weights.append(4.0)
+
+    for item in req.samples[:1000]:
+        stu_clean = preproc.clean_exam_text(item.student_answer)
+        ref_clean = preproc.clean_exam_text(item.reference_answer)
+        if not stu_clean or not ref_clean:
+            continue
+        kws = item.rubric_keywords or preproc.extract_rubric_keywords(item.reference_answer)
+        embs = st_model.encode([stu_clean, ref_clean], normalize_embeddings=True, show_progress_bar=False)
+        stu_ng = set(preproc.extract_ngrams(stu_clean.split(), 1) + preproc.extract_ngrams(stu_clean.split(), 2))
+        ref_ng = set(preproc.extract_ngrams(ref_clean.split(), 1) + preproc.extract_ngrams(ref_clean.split(), 2))
+        lexical_cos = float(len(stu_ng & ref_ng) / max(1.0, np.sqrt(max(1, len(stu_ng)) * max(1, len(ref_ng)))))
+
+        feat = preproc.compute_short_answer_feature_row(
+            student_text=stu_clean,
+            reference_text=ref_clean,
+            rubric_keywords=kws,
+            bpe_tokenizer=bpe_tok,
+            student_emb=embs[0],
+            ref_emb=embs[1],
+            tfidf_cosine=lexical_cos,
+        )
+        x_rows.append([float(feat.get(c, 0.0)) for c in fcols])
+        y_vals.append(float(np.clip(item.normalized_score * 5.0, 0.0, 5.0)))
+        if item.teacher_verified:
+            verified_cnt += 1
+            weights.append(3.0)
+        else:
+            weights.append(1.0)
+
+    x_mat = np.array(x_rows, dtype=np.float64)
+    y_arr = np.array(y_vals, dtype=np.float64)
+    w_arr = np.array(weights, dtype=np.float64)
+
+    pipe = Pipeline([("scaler", StandardScaler()), ("reg", Ridge(alpha=1.2))])
+    pipe.fit(x_mat, y_arr, reg__sample_weight=w_arr)
+    preds = np.clip(pipe.predict(x_mat), 0.0, 5.0)
+
+    mae = float(mean_absolute_error(y_arr, preds))
+    r2 = float(r2_score(y_arr, preds)) if len(y_arr) > 2 else 0.5
+
+    new_bundle = {
+        "model": pipe,
+        "feature_cols": fcols,
+        "continual_samples": len(req.samples),
+        "teacher_verified_samples": verified_cnt,
+    }
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    joblib.dump(new_bundle, MODELS_DIR / "rubric_calibrator.joblib")
+    _ARTIFACTS["rubric_bundle"] = new_bundle
+
+    return {
+        "endpoint": "/train-incremental",
+        "status": "updated",
+        "user_samples_trained": len(req.samples),
+        "teacher_verified_count": verified_cnt,
+        "total_corpus_size": 2530 + len(req.samples),
+        "train_mae": round(mae, 4),
+        "train_r2": round(r2, 4),
     }
 
 

@@ -9,6 +9,23 @@ export interface GlobalAppConfig {
   signupsEnabled: boolean;
   maintenanceMode: boolean;
   confidenceThreshold: number;
+  googleClientId: string;
+  preferSelfTrainedModelOnly: boolean;
+  continualTrainingMode: boolean;
+  lastModelTrainedAt: string;
+  lastModelMetrics: {
+    samplesTrained: number;
+    teacherVerifiedCount: number;
+    mae: number | null;
+    r2: number | null;
+  };
+  paymentReceiver: {
+    provider: string;
+    accountName: string;
+    accountNumber: string;
+    usdToPkrRate: number;
+    instructions: string;
+  };
   checkoutUrls: {
     pro_monthly: string;
     pro_yearly: string;
@@ -49,15 +66,29 @@ export interface GlobalAppConfig {
   };
 }
 
-/**
- * Market-competitive pricing with >75-83% net margin after AI Vision + grading + cloud storage costs
- * (~$0.0014 total AI/cloud cost per scanned & graded page => 1,200 pages costs ~$1.68 on a $10 plan).
- */
 export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
   announcementBanner: "",
   signupsEnabled: true,
   maintenanceMode: false,
   confidenceThreshold: 0.8,
+  googleClientId: "",
+  preferSelfTrainedModelOnly: true,
+  continualTrainingMode: true,
+  lastModelTrainedAt: "",
+  lastModelMetrics: {
+    samplesTrained: 2530,
+    teacherVerifiedCount: 0,
+    mae: 0.5177,
+    r2: 0.4402,
+  },
+  paymentReceiver: {
+    provider: "NayaPay",
+    accountName: "Muhammad Saim",
+    accountNumber: "03288537102",
+    usdToPkrRate: 278,
+    instructions:
+      "Send the exact amount via NayaPay (or Raast / IBFT from any bank, JazzCash, EasyPaisa, or SadaPay to NayaPay), then enter your Transaction ID below.",
+  },
   checkoutUrls: {
     pro_monthly: "",
     pro_yearly: "",
@@ -149,8 +180,7 @@ export function buildQuotaSnapshot(
   config: GlobalAppConfig
 ): UserQuotaSnapshot {
   const rawPlan = (user.plan || "free") as SubscriptionPlanId;
-  const plan: SubscriptionPlanId =
-    rawPlan in config.plans ? rawPlan : "free";
+  const plan: SubscriptionPlanId = rawPlan in config.plans ? rawPlan : "free";
 
   const today = todayUtcString();
   const month = currentMonthUtcString();
@@ -158,7 +188,6 @@ export function buildQuotaSnapshot(
   const monthlyUsed =
     user.monthlyResetMonth === month ? Number(user.monthlyPagesUsed || 0) : 0;
 
-  // Owner / Admin always has unrestricted operational access
   if (user.role === "admin") {
     return {
       plan,

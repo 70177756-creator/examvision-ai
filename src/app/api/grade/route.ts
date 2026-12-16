@@ -18,6 +18,11 @@ import {
 } from "@/types/exam";
 import { resolveFastApiUrl } from "@/lib/fastApiUrl";
 import { getCurrentSessionUser } from "@/lib/auth";
+import { getGlobalAppConfig } from "@/lib/quotaAndSettings";
+import {
+  lookupOnlineCalibrationHint,
+  recordSubmissionTrainingSamples,
+} from "@/lib/continualLearning";
 
 const FASTAPI_URL = resolveFastApiUrl();
 const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
@@ -410,6 +415,9 @@ async function gradeSingleQuestionPiiSafe(
   let feedback = "";
   let engine = "Local Deterministic Rubric Scorer (PII-Masked)";
 
+  const appConfig = await getGlobalAppConfig();
+  const useExternalVlm = !appConfig.preferSelfTrainedModelOnly;
+
   try {
     const res = await fetch(`${FASTAPI_URL}/grade-short-answer`, {
       method: "POST",
@@ -421,7 +429,7 @@ async function gradeSingleQuestionPiiSafe(
         rubric_keywords: allKeywords.length > 0 ? allKeywords : undefined,
         max_score: question.maxMarks,
         ocr_confidence: ocrConf,
-        use_vlm_if_configured: true,
+        use_vlm_if_configured: useExternalVlm,
       }),
     });
     if (res.ok) {
@@ -430,10 +438,22 @@ async function gradeSingleQuestionPiiSafe(
       confidence = Number(data.confidence ?? 0.85);
       engine = data.vlm_used
         ? "FastAPI Sentence-Transformer + VLM (PII-Masked)"
-        : "FastAPI Sentence-Transformer + Rubric Calibrator (PII-Masked)";
+        : "Self-Trained ExamVision Model";
     }
   } catch {
     // Fallback below
+  }
+
+  // Blend online continual-learning calibration hint from teacher-verified user data
+  if (appConfig.continualTrainingMode) {
+    const onlineHint = await lookupOnlineCalibrationHint(question.id, aiSafeText);
+    if (onlineHint !== null) {
+      fastApiNorm =
+        fastApiNorm !== undefined
+          ? Number((0.45 * fastApiNorm + 0.55 * onlineHint).toFixed(4))
+          : onlineHint;
+      confidence = Math.max(confidence, Number((0.91 * ocrConf).toFixed(4)));
+    }
   }
 
   const criteriaResults = evaluateGranularCriteria(question, aiSafeText, fastApiNorm);
@@ -449,12 +469,14 @@ async function gradeSingleQuestionPiiSafe(
       : Number(Math.min(question.maxMarks, criteriaSum).toFixed(2));
 
   if (!feedback) {
-    const vlmText = await maybeFetchVlmJustification(
-      question,
-      aiSafeText,
-      piiScrubbed.maskedRollToken,
-      blendedAwarded
-    );
+    const vlmText = useExternalVlm
+      ? await maybeFetchVlmJustification(
+          question,
+          aiSafeText,
+          piiScrubbed.maskedRollToken,
+          blendedAwarded
+        )
+      : null;
     const satCount = criteriaResults.filter((c) => c.satisfied).length;
     feedback =
       vlmText ||
@@ -535,6 +557,7 @@ export async function POST(req: NextRequest) {
     }
 
     const persisted = (await updateSubmissionInDb(sub, user.id)) ?? sub;
+    recordSubmissionTrainingSamples(persisted, exam, true).catch(() => undefined);
     return NextResponse.json({
       submission: persisted,
       questionResult: regraded,
@@ -622,6 +645,7 @@ export async function POST(req: NextRequest) {
   };
 
   const persisted = await insertSubmissionInDb(newSubmission, user.id);
+  recordSubmissionTrainingSamples(persisted, exam, false).catch(() => undefined);
 
   return NextResponse.json({
     submission: persisted,

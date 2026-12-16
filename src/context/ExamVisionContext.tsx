@@ -38,16 +38,23 @@ interface ExamVisionContextValue {
   addSubmissionLocal: (submission: StudentSubmission) => void;
   requestPlanUpgrade: (payload: {
     requestedPlan: SubscriptionPlanId;
+    amountUsd?: number;
+    amountPkr?: number;
+    paymentMethod?: string;
+    transactionId?: string;
+    senderAccount?: string;
+    receiptUrl?: string;
     organizationName?: string;
     notes?: string;
   }) => Promise<boolean>;
   loginOrRegister: (payload: {
-    action: "login" | "register" | "login_otp";
-    email: string;
+    action: "login" | "register" | "login_otp" | "google_id_token" | "google_email_verify";
+    email?: string;
     password?: string;
     name?: string;
     department?: string;
     otp?: string;
+    credential?: string;
   }) => Promise<{
     ok: boolean;
     verifiedAndRegistered?: boolean;
@@ -207,6 +214,12 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   const requestPlanUpgrade = useCallback(
     async (payload: {
       requestedPlan: SubscriptionPlanId;
+      amountUsd?: number;
+      amountPkr?: number;
+      paymentMethod?: string;
+      transactionId?: string;
+      senderAccount?: string;
+      receiptUrl?: string;
       organizationName?: string;
       notes?: string;
     }) => {
@@ -220,11 +233,11 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       });
       if (res.ok) {
         notify(
-          "Upgrade request submitted! Your plan will activate as soon as it is approved."
+          "NayaPay payment details submitted! Your subscription will activate right after verification."
         );
         return true;
       }
-      notify("Could not submit upgrade request. Please try again.");
+      notify("Could not submit payment details. Please try again.");
       return false;
     },
     [notify]
@@ -232,12 +245,13 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
 
   const loginOrRegister = useCallback(
     async (payload: {
-      action: "login" | "register" | "login_otp";
-      email: string;
+      action: "login" | "register" | "login_otp" | "google_id_token" | "google_email_verify";
+      email?: string;
       password?: string;
       name?: string;
       department?: string;
       otp?: string;
+      credential?: string;
     }) => {
       try {
         const res = await fetch("/api/auth", {

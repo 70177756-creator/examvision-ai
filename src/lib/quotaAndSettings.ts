@@ -29,6 +29,14 @@ export async function getGlobalAppConfig(): Promise<GlobalAppConfig> {
       return {
         ...DEFAULT_APP_CONFIG,
         ...rows[0].config,
+        lastModelMetrics: {
+          ...DEFAULT_APP_CONFIG.lastModelMetrics,
+          ...(rows[0].config.lastModelMetrics || {}),
+        },
+        paymentReceiver: {
+          ...DEFAULT_APP_CONFIG.paymentReceiver,
+          ...(rows[0].config.paymentReceiver || {}),
+        },
         checkoutUrls: {
           ...DEFAULT_APP_CONFIG.checkoutUrls,
           ...(rows[0].config.checkoutUrls || {}),
@@ -223,10 +231,29 @@ export async function createSubscriptionUpgradeRequest(params: {
   userEmail: string;
   userName: string;
   requestedPlan: SubscriptionPlanId;
+  amountUsd?: number;
+  amountPkr?: number;
+  paymentMethod?: string;
+  transactionId?: string;
+  senderAccount?: string;
+  receiptUrl?: string;
   organizationName?: string;
   notes?: string;
 }): Promise<{ id: string }> {
   const id = `subreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const config = await getGlobalAppConfig();
+  const planUsd =
+    params.amountUsd ??
+    (params.requestedPlan === "pro_monthly"
+      ? config.plans.pro_monthly.priceUsd
+      : params.requestedPlan === "pro_yearly"
+      ? config.plans.pro_yearly.priceUsd
+      : params.requestedPlan === "organization"
+      ? config.plans.organization.priceUsd
+      : 0);
+  const planPkr =
+    params.amountPkr ?? Math.round(planUsd * (config.paymentReceiver.usdToPkrRate || 278));
+
   const { db } = await getDbConnection();
   if (!db) {
     getInMemoryStore().subscriptionRequests.unshift({
@@ -235,6 +262,12 @@ export async function createSubscriptionUpgradeRequest(params: {
       userEmail: params.userEmail,
       userName: params.userName,
       requestedPlan: params.requestedPlan,
+      amountUsd: planUsd,
+      amountPkr: planPkr,
+      paymentMethod: (params.paymentMethod || config.paymentReceiver.provider || "NayaPay").trim(),
+      transactionId: (params.transactionId || "").trim(),
+      senderAccount: (params.senderAccount || "").trim(),
+      receiptUrl: (params.receiptUrl || "").trim(),
       organizationName: (params.organizationName || "").trim(),
       notes: (params.notes || "").trim(),
       status: "pending",
@@ -249,6 +282,12 @@ export async function createSubscriptionUpgradeRequest(params: {
     userEmail: params.userEmail,
     userName: params.userName,
     requestedPlan: params.requestedPlan,
+    amountUsd: planUsd,
+    amountPkr: planPkr,
+    paymentMethod: (params.paymentMethod || config.paymentReceiver.provider || "NayaPay").trim(),
+    transactionId: (params.transactionId || "").trim(),
+    senderAccount: (params.senderAccount || "").trim(),
+    receiptUrl: (params.receiptUrl || "").trim(),
     organizationName: (params.organizationName || "").trim(),
     notes: (params.notes || "").trim(),
     status: "pending",

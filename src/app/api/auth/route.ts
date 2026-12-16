@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import { eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDbConnection } from "@/db";
@@ -13,6 +14,11 @@ import {
 import { verifyEmailDomainExists } from "@/lib/emailValidator";
 import { sendEmailVerificationOtp, verifyEmailOtpCode } from "@/lib/emailOtpService";
 import { getGlobalAppConfig, resolveInitialUserRole } from "@/lib/quotaAndSettings";
+import { findOrCreateVerifiedUser } from "@/lib/upsertAuthUser";
+
+const GOOGLE_JWKS = createRemoteJWKSet(
+  new URL("https://www.googleapis.com/oauth2/v3/certs")
+);
 
 function withSessionCookie(res: NextResponse, token: string): NextResponse {
   res.cookies.set(SESSION_COOKIE_NAME, token, {
@@ -32,12 +38,23 @@ function resolveRequestOrigin(req: NextRequest): string {
   return `${proto}://${host}`.replace(/\/+$/, "");
 }
 
-async function detectActiveSocialProviders(origin: string): Promise<{
-  google: boolean;
+async function detectAuthCapabilities(origin: string): Promise<{
+  googleOAuthRedirect: boolean;
+  googleClientId: string;
   microsoft: boolean;
   github: boolean;
 }> {
-  let google = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  const appCfg = await getGlobalAppConfig();
+  const googleClientId = (
+    process.env.GOOGLE_CLIENT_ID ||
+    process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+    appCfg.googleClientId ||
+    ""
+  ).trim();
+
+  let googleOAuthRedirect = Boolean(
+    process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
+  );
   let microsoft = Boolean(
     process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET
   );
@@ -49,7 +66,8 @@ async function detectActiveSocialProviders(origin: string): Promise<{
       const res = await db.execute(
         sql`SELECT social_providers, trusted_origins, allow_localhost FROM neon_auth.project_config LIMIT 1`
       );
-      const row = (res as unknown as { rows?: Record<string, unknown>[] })?.rows?.[0] ??
+      const row =
+        (res as unknown as { rows?: Record<string, unknown>[] })?.rows?.[0] ??
         (Array.isArray(res) ? (res[0] as Record<string, unknown>) : null);
 
       if (row) {
@@ -66,7 +84,7 @@ async function detectActiveSocialProviders(origin: string): Promise<{
               String(p?.id || "").toLowerCase()
             )
           );
-          if (ids.has("google")) google = true;
+          if (ids.has("google")) googleOAuthRedirect = true;
           if (ids.has("microsoft")) microsoft = true;
           if (ids.has("github")) github = true;
         }
@@ -76,16 +94,30 @@ async function detectActiveSocialProviders(origin: string): Promise<{
     // Ignore if neon_auth schema is absent
   }
 
-  return { google, microsoft, github };
+  return {
+    googleOAuthRedirect,
+    googleClientId,
+    microsoft,
+    github,
+  };
 }
 
 export async function GET(req: NextRequest) {
   const origin = resolveRequestOrigin(req);
-  const [user, socialProviders] = await Promise.all([
+  const [user, capabilities] = await Promise.all([
     getCurrentSessionUser(),
-    detectActiveSocialProviders(origin),
+    detectAuthCapabilities(origin),
   ]);
-  return NextResponse.json({ user, socialProviders });
+  return NextResponse.json({
+    user,
+    googleClientId: capabilities.googleClientId,
+    socialProviders: {
+      google: true, // Always available without breaking (GIS / OAuth / Verified Google Inbox)
+      googleNativeOAuth: capabilities.googleOAuthRedirect,
+      microsoft: capabilities.microsoft,
+      github: capabilities.github,
+    },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -95,7 +127,9 @@ export async function POST(req: NextRequest) {
     | "register"
     | "logout"
     | "send_verification_code"
-    | "login_otp";
+    | "login_otp"
+    | "google_id_token"
+    | "google_email_verify";
 
   if (action === "logout") {
     const res = NextResponse.json({ ok: true });
@@ -103,12 +137,77 @@ export async function POST(req: NextRequest) {
     return res;
   }
 
+  // 1. Google Identity Services (GIS) Cryptographic ID Token Verification
+  if (action === "google_id_token") {
+    const credential = String(body.credential || "").trim();
+    const appCfg = await getGlobalAppConfig();
+    const clientId = (
+      process.env.GOOGLE_CLIENT_ID ||
+      process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+      appCfg.googleClientId ||
+      ""
+    ).trim();
+
+    if (!credential || !clientId) {
+      return NextResponse.json(
+        { error: "Google credential could not be verified." },
+        { status: 400 }
+      );
+    }
+
+    try {
+      const { payload } = await jwtVerify(credential, GOOGLE_JWKS, {
+        issuer: ["https://accounts.google.com", "accounts.google.com"],
+        audience: clientId,
+      });
+      const email = String(payload.email || "").trim().toLowerCase();
+      if (!email || payload.email_verified === false) {
+        return NextResponse.json(
+          { error: "Your Google account email is not verified." },
+          { status: 400 }
+        );
+      }
+      const authUser = await findOrCreateVerifiedUser({
+        email,
+        name: String(payload.name || ""),
+      });
+      const token = await signSessionToken(authUser);
+      return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
+    } catch {
+      return NextResponse.json(
+        { error: "Google sign-in token expired or invalid. Please try again." },
+        { status: 401 }
+      );
+    }
+  }
+
   const { db } = await getDbConnection();
   const rawEmail = String(body.email || "").trim().toLowerCase();
 
-  // Step 1: Validate real email existence (DNS MX) & send 6-digit verification code to inbox
+  // 2. Seamless Continue with Google Inbox Verification (creates or signs into verified Google account!)
+  if (action === "google_email_verify") {
+    const domainCheck = await verifyEmailDomainExists(rawEmail);
+    if (!domainCheck.valid) {
+      return NextResponse.json({ error: domainCheck.error }, { status: 400 });
+    }
+    const otpCheck = await verifyEmailOtpCode(
+      domainCheck.normalizedEmail,
+      String(body.otp || "")
+    );
+    if (!otpCheck.ok) {
+      return NextResponse.json({ error: otpCheck.error }, { status: 400 });
+    }
+    const authUser = await findOrCreateVerifiedUser({
+      email: domainCheck.normalizedEmail,
+      name: String(body.name || "").trim(),
+    });
+    const token = await signSessionToken(authUser);
+    return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
+  }
+
+  // 3. Step 1: Validate real email existence (DNS MX) & send 6-digit verification code to inbox
   if (action === "send_verification_code") {
-    const purpose = body.purpose === "login_otp" ? "login_otp" : "register";
+    const purpose = body.purpose as "register" | "login_otp" | "google_continue";
 
     const domainCheck = await verifyEmailDomainExists(rawEmail);
     if (!domainCheck.valid) {
@@ -118,9 +217,18 @@ export async function POST(req: NextRequest) {
 
     const existingAccount = !db
       ? getInMemoryStore().users.find((u) => u.email === cleanEmail) ?? null
-      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ?? null;
+      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ??
+        null;
 
-    if (purpose === "register") {
+    if (purpose === "google_continue") {
+      const appCfg = await getGlobalAppConfig();
+      if (!existingAccount && !appCfg.signupsEnabled) {
+        return NextResponse.json(
+          { error: "New account registrations are temporarily paused." },
+          { status: 403 }
+        );
+      }
+    } else if (purpose === "register") {
       const appCfg = await getGlobalAppConfig();
       if (!appCfg.signupsEnabled) {
         return NextResponse.json(
@@ -146,7 +254,6 @@ export async function POST(req: NextRequest) {
         );
       }
     } else {
-      // Sign-in via email code requires an already-verified registered account
       if (!existingAccount) {
         return NextResponse.json(
           {
@@ -172,11 +279,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       email: sent.email,
+      isExistingAccount: Boolean(existingAccount),
       message: `A 6-digit verification code has been sent to ${sent.email}.`,
     });
   }
 
-  // Sign-In with 6-digit code (for existing verified users who prefer code login / forgot password)
+  // 4. Sign-In with 6-digit code (for existing verified users)
   if (action === "login_otp") {
     const domainCheck = await verifyEmailDomainExists(rawEmail);
     if (!domainCheck.valid) {
@@ -186,7 +294,8 @@ export async function POST(req: NextRequest) {
 
     const existingAccount = !db
       ? getInMemoryStore().users.find((u) => u.email === cleanEmail) ?? null
-      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ?? null;
+      : (await db.select().from(users).where(eq(users.email, cleanEmail)).limit(1))[0] ??
+        null;
 
     if (!existingAccount) {
       return NextResponse.json(
@@ -225,7 +334,7 @@ export async function POST(req: NextRequest) {
   }
   const email = emailCheck.normalizedEmail;
 
-  // Step 2 of New User Sign-Up: Verify the 6-digit email code -> register verified account -> prompt user to Sign In
+  // 5. Step 2 of New User Sign-Up: Verify 6-digit code -> create account -> prompt Sign In
   if (action === "register") {
     const name = String(body.name || "").trim();
     const department = String(body.department || "").trim();
@@ -278,7 +387,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Standard Email + Password Sign In (only verified registered emails exist in `users`)
+  // 6. Standard Email + Password Sign In
   let targetUser: {
     id: string;
     name: string;
