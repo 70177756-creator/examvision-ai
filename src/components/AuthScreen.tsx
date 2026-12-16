@@ -529,8 +529,8 @@ export function AuthScreen() {
                     className="w-full px-4 py-3 rounded border border-light-outline-variant bg-white text-center font-mono text-2xl font-bold tracking-[0.45em] focus:outline-none focus:border-light-primary focus:ring-2 focus:ring-light-primary/15"
                   />
                   <span className="text-[11px] text-light-on-surface-variant">
-                    Open your inbox (or Spam/Promotions folder) and enter the 6-digit code we
-                    just sent.
+                    Open your inbox (if Gmail grouped multiple emails, check the latest one at
+                    the bottom) and enter the 6-digit code.
                   </span>
                 </div>
 
