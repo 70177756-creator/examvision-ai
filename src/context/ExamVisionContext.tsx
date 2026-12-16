@@ -28,11 +28,12 @@ interface ExamVisionContextValue {
   updateSubmission: (submission: StudentSubmission) => Promise<void>;
   addSubmissionLocal: (submission: StudentSubmission) => void;
   loginOrRegister: (payload: {
-    action: "login" | "register";
+    action: "login" | "register" | "login_otp";
     email: string;
-    password: string;
+    password?: string;
     name?: string;
     department?: string;
+    otp?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   guideOpen: boolean;
@@ -182,11 +183,12 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
 
   const loginOrRegister = useCallback(
     async (payload: {
-      action: "login" | "register";
+      action: "login" | "register" | "login_otp";
       email: string;
-      password: string;
+      password?: string;
       name?: string;
       department?: string;
+      otp?: string;
     }) => {
       try {
         const res = await fetch("/api/auth", {
