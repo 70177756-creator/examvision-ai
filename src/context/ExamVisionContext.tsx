@@ -30,7 +30,7 @@ interface ExamVisionContextValue {
   setSelectedReviewId: (id: string | null) => void;
   selectedScannerExamId: string;
   setSelectedScannerExamId: (id: string) => void;
-  refreshState: () => Promise<void>;
+  refreshState: () => Promise<boolean | void>;
   saveExam: (exam: Exam) => Promise<void>;
   updateSubmission: (submission: StudentSubmission) => Promise<void>;
   addSubmissionLocal: (submission: StudentSubmission) => void;
@@ -76,18 +76,32 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setSubmissions(data.submissions || []);
         setCurrentUser(data.currentUser || null);
         setDbStatus(data.database || null);
-        setFastApiOnline(Boolean(data.fastApiOnline));
+        const online = Boolean(data.fastApiOnline);
+        setFastApiOnline(online);
         if (data.exams?.length) {
           setSelectedScannerExamId((curr) => curr || data.exams[0].id);
         }
+        return online;
       }
     } finally {
       setLoading(false);
     }
+    return false;
   }, []);
 
   useEffect(() => {
-    refreshState();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    refreshState().then((online) => {
+      // If Render Free Tier was sleeping during initial load, auto-recheck after 12s
+      if (!online) {
+        retryTimer = setTimeout(() => {
+          refreshState();
+        }, 12000);
+      }
+    });
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [refreshState]);
 
   const saveExam = useCallback(

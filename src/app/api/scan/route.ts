@@ -6,7 +6,10 @@ import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
 import { uploadScanToVercelBlob } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
 
-const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
+const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
+  .trim()
+  .replace(/^["']|["']$/g, "")
+  .replace(/\/+$/, "");
 
 function findFirstRealSampleSheet(blurrySample: boolean): string | null {
   const candidates = blurrySample

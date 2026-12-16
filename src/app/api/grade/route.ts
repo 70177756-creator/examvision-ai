@@ -17,7 +17,10 @@ import {
   StudentSubmission,
 } from "@/types/exam";
 
-const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
+const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
+  .trim()
+  .replace(/^["']|["']$/g, "")
+  .replace(/\/+$/, "");
 const CONFIDENCE_THRESHOLD = Number(process.env.CONFIDENCE_THRESHOLD || "0.80");
 const VLM_MODEL = process.env.VLM_MODEL || "gemini-2.5-flash";
 

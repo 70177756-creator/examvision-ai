@@ -10,12 +10,15 @@ import {
 } from "@/lib/dbQueries";
 import { Exam, StudentSubmission } from "@/types/exam";
 
-const FASTAPI_URL = process.env.FASTAPI_URL || "http://127.0.0.1:8000";
+const FASTAPI_URL = (process.env.FASTAPI_URL || "http://127.0.0.1:8000")
+  .trim()
+  .replace(/^["']|["']$/g, "")
+  .replace(/\/+$/, "");
 
 async function checkFastApiHealth(): Promise<{ online: boolean; details?: unknown }> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 15000);
     const res = await fetch(`${FASTAPI_URL}/health`, {
       signal: controller.signal,
       cache: "no-store",
@@ -25,7 +28,7 @@ async function checkFastApiHealth(): Promise<{ online: boolean; details?: unknow
       return { online: true, details: await res.json() };
     }
   } catch {
-    // Offline
+    // Offline or Render Free Tier cold-starting
   }
   return { online: false };
 }
@@ -39,6 +42,13 @@ export async function GET() {
     checkFastApiHealth(),
   ]);
 
+  let fastApiHost = "127.0.0.1";
+  try {
+    fastApiHost = new URL(FASTAPI_URL).hostname;
+  } catch {
+    // fallback
+  }
+
   return NextResponse.json({
     exams,
     submissions,
@@ -49,6 +59,8 @@ export async function GET() {
       hostPreview: conn.hostPreview,
     },
     fastApiOnline: health.online,
+    fastApiConfigured: Boolean(process.env.FASTAPI_URL),
+    fastApiHost,
     fastApiDetails: health.details ?? null,
   });
 }

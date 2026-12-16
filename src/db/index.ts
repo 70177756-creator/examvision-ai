@@ -79,32 +79,34 @@ const globalForDb = globalThis as unknown as {
   __examVisionActiveUrl?: string;
 };
 
-function resolveCleanDatabaseUrl(): string {
+function resolveCandidateDatabaseUrls(): string[] {
   const candidates = [
-    process.env.DATABASE_URL,
     process.env.EXAMVISION_DB_DATABASE_URL,
-    process.env.POSTGRES_URL,
     process.env.EXAMVISION_DB_POSTGRES_URL,
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
   ];
+  const unique: string[] = [];
   for (const candidate of candidates) {
     const raw = (candidate || "").trim().replace(/^["']|["']$/g, "");
     if (
       (raw.startsWith("postgres://") || raw.startsWith("postgresql://")) &&
-      !raw.includes("ep-placeholder.neon.tech")
+      !raw.includes("ep-placeholder.neon.tech") &&
+      !unique.includes(raw)
     ) {
-      return raw;
+      unique.push(raw);
     }
   }
-  return "";
+  return unique;
 }
 
 export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
-  const neonUrl = resolveCleanDatabaseUrl();
+  const candidateUrls = resolveCandidateDatabaseUrls();
   const isVercelOrProdBuild =
     Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
 
   // 1. If no DATABASE_URL on Vercel / production build -> zero-dependency in-memory state
-  if (!neonUrl && isVercelOrProdBuild) {
+  if (candidateUrls.length === 0 && isVercelOrProdBuild) {
     return {
       db: null,
       driver: "in-memory-fallback",
@@ -113,15 +115,27 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
     };
   }
 
-  if (globalForDb.__examVisionConn && globalForDb.__examVisionActiveUrl === neonUrl) {
+  if (
+    globalForDb.__examVisionConn &&
+    globalForDb.__examVisionActiveUrl &&
+    candidateUrls.includes(globalForDb.__examVisionActiveUrl)
+  ) {
     if (globalForDb.__examVisionBootstrapped) {
-      await globalForDb.__examVisionBootstrapped;
+      try {
+        await globalForDb.__examVisionBootstrapped;
+        return globalForDb.__examVisionConn;
+      } catch {
+        globalForDb.__examVisionConn = undefined;
+        globalForDb.__examVisionActiveUrl = undefined;
+        globalForDb.__examVisionBootstrapped = undefined;
+      }
+    } else {
+      return globalForDb.__examVisionConn;
     }
-    return globalForDb.__examVisionConn;
   }
 
-  // 2. Neon Serverless Cloud PostgreSQL when DATABASE_URL is configured
-  if (neonUrl) {
+  // 2. Neon Serverless Cloud PostgreSQL: try each configured URL in priority order
+  for (const neonUrl of candidateUrls) {
     try {
       const sqlClient = neon(neonUrl);
       const db = drizzleNeon(sqlClient, { schema });
@@ -132,32 +146,39 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
         // default
       }
 
-      const connInfo: DatabaseConnectionInfo = {
-        db,
-        driver: "neon-serverless",
-        isNeonCloud: true,
-        hostPreview,
-      };
-
-      globalForDb.__examVisionConn = connInfo;
-      globalForDb.__examVisionActiveUrl = neonUrl;
-      globalForDb.__examVisionBootstrapped = (async () => {
+      const bootstrapPromise = (async () => {
         for (const stmt of DDL_STATEMENTS) {
           await sqlClient.query(stmt);
         }
         await seedInitialPostgresDataIfEmpty(db);
       })();
 
-      await globalForDb.__examVisionBootstrapped;
+      await bootstrapPromise;
+
+      const connInfo: DatabaseConnectionInfo = {
+        db,
+        driver: "neon-serverless",
+        isNeonCloud: true,
+        hostPreview,
+      };
+      globalForDb.__examVisionConn = connInfo;
+      globalForDb.__examVisionActiveUrl = neonUrl;
+      globalForDb.__examVisionBootstrapped = bootstrapPromise;
       return connInfo;
     } catch {
-      return {
-        db: null,
-        driver: "in-memory-fallback",
-        isNeonCloud: false,
-        hostPreview: "in-memory-fallback (Neon unreachable)",
-      };
+      globalForDb.__examVisionConn = undefined;
+      globalForDb.__examVisionActiveUrl = undefined;
+      globalForDb.__examVisionBootstrapped = undefined;
     }
+  }
+
+  if (candidateUrls.length > 0) {
+    return {
+      db: null,
+      driver: "in-memory-fallback",
+      isNeonCloud: false,
+      hostPreview: "in-memory-fallback (Neon auth/connection failed)",
+    };
   }
 
   // 3. Local Development embedded PostgreSQL 16 (PGlite), falling back to in-memory if FS/WASM restricted
@@ -179,7 +200,7 @@ export async function getDbConnection(): Promise<DatabaseConnectionInfo> {
     };
 
     globalForDb.__examVisionConn = connInfo;
-    globalForDb.__examVisionActiveUrl = neonUrl;
+    globalForDb.__examVisionActiveUrl = "pglite-local";
     globalForDb.__examVisionBootstrapped = (async () => {
       for (const stmt of DDL_STATEMENTS) {
         await client.exec(stmt);
