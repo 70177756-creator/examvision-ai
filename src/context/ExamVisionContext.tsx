@@ -83,8 +83,75 @@ const ExamVisionContext = createContext<ExamVisionContextValue | null>(null);
 
 const guideKey = (userId: string) => `examvision_guide_seen_${userId}`;
 
+const VALID_NAV_SECTIONS: NavSection[] = [
+  "dashboard",
+  "create-exam",
+  "live-scanner",
+  "grading-review",
+  "analytics",
+  "pricing",
+  "owner-admin",
+];
+
+function resolveSectionFromLocation(): NavSection {
+  if (typeof window === "undefined") return "dashboard";
+  if (window.location.pathname === "/admin") return "owner-admin";
+  const tab = new URLSearchParams(window.location.search).get("tab") as NavSection | null;
+  if (tab && VALID_NAV_SECTIONS.includes(tab)) return tab;
+  return "dashboard";
+}
+
 export function ExamVisionProvider({ children }: { children: React.ReactNode }) {
-  const [activeSection, setActiveSection] = useState<NavSection>("dashboard");
+  const [activeSection, setActiveSectionState] = useState<NavSection>("dashboard");
+
+  // Sync initial tab from URL & listen to browser/mobile Back & Forward buttons (`popstate`)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const initial = resolveSectionFromLocation();
+    setActiveSectionState(initial);
+    try {
+      const currentState = window.history.state || {};
+      if (!currentState.examVisionSection) {
+        window.history.replaceState(
+          { ...currentState, examVisionSection: initial },
+          "",
+          window.location.href
+        );
+      }
+    } catch {
+      // ignore restricted history environments
+    }
+
+    const onPopState = (e: PopStateEvent) => {
+      const stateSection = e.state?.examVisionSection as NavSection | undefined;
+      const next =
+        stateSection && VALID_NAV_SECTIONS.includes(stateSection)
+          ? stateSection
+          : resolveSectionFromLocation();
+      setActiveSectionState(next);
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const setActiveSection = useCallback((next: NavSection) => {
+    setActiveSectionState((prev) => {
+      if (typeof window !== "undefined" && prev !== next) {
+        try {
+          const targetUrl = next === "dashboard" ? "/" : `/?tab=${next}`;
+          window.history.pushState(
+            { examVisionSection: next },
+            "",
+            targetUrl
+          );
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  }, []);
   const [exams, setExams] = useState<Exam[]>([]);
   const [submissions, setSubmissions] = useState<StudentSubmission[]>([]);
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
@@ -368,7 +435,14 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
     setSelectedReviewId(null);
     setSelectedScannerExamId("");
     setGuideOpen(false);
-    setActiveSection("dashboard");
+    setActiveSectionState("dashboard");
+    if (typeof window !== "undefined") {
+      try {
+        window.history.replaceState({ examVisionSection: "dashboard" }, "", "/");
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   return (

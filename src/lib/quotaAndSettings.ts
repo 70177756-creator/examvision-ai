@@ -84,24 +84,20 @@ export async function saveGlobalAppConfig(nextConfig: GlobalAppConfig): Promise<
     getInMemoryStore().appConfig = nextConfig;
     return nextConfig;
   }
-  const existing = await db
-    .select({ key: appSettings.key })
-    .from(appSettings)
-    .where(eq(appSettings.key, SETTINGS_KEY))
-    .limit(1);
-
-  if (existing.length > 0) {
-    await db
-      .update(appSettings)
-      .set({ config: nextConfig, updatedAt: new Date() })
-      .where(eq(appSettings.key, SETTINGS_KEY));
-  } else {
-    await db.insert(appSettings).values({
+  await db
+    .insert(appSettings)
+    .values({
       key: SETTINGS_KEY,
       config: nextConfig,
       updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: appSettings.key,
+      set: {
+        config: nextConfig,
+        updatedAt: new Date(),
+      },
     });
-  }
   return getGlobalAppConfig();
 }
 

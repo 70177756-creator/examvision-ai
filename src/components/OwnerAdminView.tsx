@@ -165,11 +165,12 @@ export function OwnerAdminView() {
   const [accessCode, setAccessCode] = useState("");
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>("requests");
+  const [activeTab, setActiveTabState] = useState<AdminTab>("requests");
   const [selectedTable, setSelectedTable] = useState<DbTableName>("users");
   const [searchQuery, setSearchQuery] = useState("");
   const [adminData, setAdminData] = useState<AdminPayload | null>(null);
   const [configDraft, setConfigDraft] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [trainingBusy, setTrainingBusy] = useState(false);
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
@@ -178,6 +179,52 @@ export function OwnerAdminView() {
     table: DbTableName;
     data: Record<string, unknown>;
   } | null>(null);
+
+  // Sync Owner Console sub-tabs (`requests`, `training`, `database`, `settings`) with browser/mobile Back button
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const validTabs: AdminTab[] = ["requests", "training", "database", "settings"];
+    const params = new URLSearchParams(window.location.search);
+    const urlAdminTab = params.get("adminTab") as AdminTab | null;
+    if (urlAdminTab && validTabs.includes(urlAdminTab)) {
+      setActiveTabState(urlAdminTab);
+    }
+    const onPopState = (e: PopStateEvent) => {
+      const st = e.state?.examVisionAdminTab as AdminTab | undefined;
+      if (st && validTabs.includes(st)) {
+        setActiveTabState(st);
+        return;
+      }
+      const p = new URLSearchParams(window.location.search).get("adminTab") as AdminTab | null;
+      if (p && validTabs.includes(p)) {
+        setActiveTabState(p);
+      } else {
+        setActiveTabState("requests");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  const setActiveTab = useCallback((next: AdminTab) => {
+    setActiveTabState((prev) => {
+      if (typeof window !== "undefined" && prev !== next) {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("tab", "owner-admin");
+          url.searchParams.set("adminTab", next);
+          window.history.pushState(
+            { examVisionSection: "owner-admin", examVisionAdminTab: next },
+            "",
+            url.pathname === "/admin" ? `/admin?adminTab=${next}` : `/?tab=owner-admin&adminTab=${next}`
+          );
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  }, []);
 
   useVintraRiseIn(containerRef, [loading, needsClaim, activeTab]);
   useVintraModalEntrance(editModalRef, Boolean(editingRow));
@@ -323,10 +370,17 @@ export function OwnerAdminView() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "save_app_config", config: syncedCfg }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
+        setHasUnsavedChanges(false);
+        if (data.appConfig) setConfigDraft(data.appConfig);
         notify(customMsg);
         await Promise.all([fetchAdminData(), refreshState()]);
+      } else {
+        notify(data.error || "Could not save changes. Please try again.");
       }
+    } catch {
+      notify("Network error while saving settings. Please try again.");
     } finally {
       setBusyAction(false);
     }
@@ -334,70 +388,76 @@ export function OwnerAdminView() {
 
   const updateDraftWallet = (
     id: string,
-    patch: Partial<ReceivingWalletAccount>
+    patch: Partial<ReceivingWalletAccount>,
+    autoSaveNow = false
   ) => {
-    setConfigDraft((prev) => ({
-      ...prev,
-      receivingAccounts: (prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).map(
+    const nextCfg: GlobalAppConfig = {
+      ...configDraft,
+      receivingAccounts: (configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).map(
         (acc) => (acc.id === id ? { ...acc, ...patch } : acc)
       ),
-    }));
+    };
+    setConfigDraft(nextCfg);
+    setHasUnsavedChanges(true);
+    if (autoSaveNow) {
+      void handleSaveAppConfig(nextCfg, "Wallet status saved to database!");
+    }
   };
 
   const moveDraftWallet = (index: number, direction: -1 | 1) => {
-    setConfigDraft((prev) => {
-      const list = [...(prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
-      const targetIdx = index + direction;
-      if (targetIdx < 0 || targetIdx >= list.length) return prev;
-      const tmp = list[index];
-      list[index] = list[targetIdx];
-      list[targetIdx] = tmp;
-      return {
-        ...prev,
-        receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
-      };
-    });
+    const list = [...(configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+    const tmp = list[index];
+    list[index] = list[targetIdx];
+    list[targetIdx] = tmp;
+    const nextCfg: GlobalAppConfig = {
+      ...configDraft,
+      receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
+    };
+    setConfigDraft(nextCfg);
+    void handleSaveAppConfig(nextCfg, "Receiving wallet priority order saved!");
   };
 
   const addDraftWallet = () => {
-    setConfigDraft((prev) => {
-      const list = [...(prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
-      const nextNum = list.length + 1;
-      return {
-        ...prev,
-        receivingAccounts: [
-          ...list,
-          {
-            id: `recv-custom-${Date.now().toString(36)}`,
-            provider: "SadaPay",
-            accountName: prev.paymentReceiver.accountName || "Muhammad Saim",
-            accountNumber: prev.paymentReceiver.accountNumber || "03288537102",
-            ibanOrNote: `Auto-failover #${nextNum} · Raast / IBFT / Wallet`,
-            checkoutUrl: "",
-            dailyLimitPkr: 50000,
-            monthlyLimitPkr: 200000,
-            priority: nextNum,
-            enabled: true,
-          },
-        ],
-      };
-    });
+    const list = [...(configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
+    const nextNum = list.length + 1;
+    const nextCfg: GlobalAppConfig = {
+      ...configDraft,
+      receivingAccounts: [
+        ...list,
+        {
+          id: `recv-custom-${Date.now().toString(36)}`,
+          provider: "SadaPay",
+          accountName: configDraft.paymentReceiver.accountName || "Muhammad Saim",
+          accountNumber: configDraft.paymentReceiver.accountNumber || "03288537102",
+          ibanOrNote: `Auto-failover #${nextNum} · Raast / IBFT / Wallet`,
+          checkoutUrl: "",
+          dailyLimitPkr: 50000,
+          monthlyLimitPkr: 200000,
+          priority: nextNum,
+          enabled: true,
+        },
+      ],
+    };
+    setConfigDraft(nextCfg);
+    void handleSaveAppConfig(nextCfg, "New receiving account added & saved!");
   };
 
   const removeDraftWallet = (id: string) => {
-    setConfigDraft((prev) => {
-      const list = (prev.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).filter(
-        (a) => a.id !== id
-      );
-      if (list.length === 0) {
-        notify("Keep at least one receiving account configured.");
-        return prev;
-      }
-      return {
-        ...prev,
-        receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
-      };
-    });
+    const list = (configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).filter(
+      (a) => a.id !== id
+    );
+    if (list.length === 0) {
+      notify("Keep at least one receiving account configured.");
+      return;
+    }
+    const nextCfg: GlobalAppConfig = {
+      ...configDraft,
+      receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
+    };
+    setConfigDraft(nextCfg);
+    void handleSaveAppConfig(nextCfg, "Receiving account removed & saved!");
   };
 
   const handleSubscriptionDecision = async (
@@ -840,10 +900,16 @@ export function OwnerAdminView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {hasUnsavedChanges && (
+                  <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                    Unsaved edits
+                  </span>
+                )}
                 <button
                   type="button"
+                  disabled={busyAction}
                   onClick={addDraftWallet}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold disabled:opacity-60"
                 >
                   <Plus className="w-4 h-4 text-light-primary" />
                   <span>Add Receiving Account</span>
@@ -919,7 +985,7 @@ export function OwnerAdminView() {
                             type="checkbox"
                             checked={w.enabled}
                             onChange={(e) =>
-                              updateDraftWallet(w.id, { enabled: e.target.checked })
+                              updateDraftWallet(w.id, { enabled: e.target.checked }, true)
                             }
                           />
                           <span>Enabled</span>
@@ -960,7 +1026,7 @@ export function OwnerAdminView() {
                         <select
                           value={w.provider}
                           onChange={(e) =>
-                            updateDraftWallet(w.id, { provider: e.target.value })
+                            updateDraftWallet(w.id, { provider: e.target.value }, true)
                           }
                           className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-bold"
                         >
@@ -981,6 +1047,10 @@ export function OwnerAdminView() {
                           onChange={(e) =>
                             updateDraftWallet(w.id, { accountName: e.target.value })
                           }
+                          onBlur={() =>
+                            hasUnsavedChanges &&
+                            handleSaveAppConfig(configDraft, "Wallet changes saved!")
+                          }
                           className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-semibold"
                         />
                       </label>
@@ -992,6 +1062,10 @@ export function OwnerAdminView() {
                           value={w.accountNumber}
                           onChange={(e) =>
                             updateDraftWallet(w.id, { accountNumber: e.target.value })
+                          }
+                          onBlur={() =>
+                            hasUnsavedChanges &&
+                            handleSaveAppConfig(configDraft, "Wallet changes saved!")
                           }
                           className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono font-bold"
                         />
@@ -1008,6 +1082,10 @@ export function OwnerAdminView() {
                             updateDraftWallet(w.id, {
                               dailyLimitPkr: Number(e.target.value) || 50000,
                             })
+                          }
+                          onBlur={() =>
+                            hasUnsavedChanges &&
+                            handleSaveAppConfig(configDraft, "Daily/Monthly limits saved!")
                           }
                           className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
                         />

@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useEffect } from "react";
-import { AppShell } from "@/components/AppShell";
-import { OwnerAdminView } from "@/components/OwnerAdminView";
+import HomePage from "@/app/page";
 import { useExamVision } from "@/context/ExamVisionContext";
 
 export default function AdminRoutePage() {
@@ -12,9 +11,5 @@ export default function AdminRoutePage() {
     setActiveSection("owner-admin");
   }, [setActiveSection]);
 
-  return (
-    <AppShell>
-      <OwnerAdminView />
-    </AppShell>
-  );
+  return <HomePage />;
 }
