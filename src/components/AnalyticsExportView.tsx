@@ -36,6 +36,13 @@ export function AnalyticsExportView() {
   const { exams, submissions, setActiveSection, notify } = useExamVision();
   const containerRef = useRef<HTMLDivElement | null>(null);
 
+  const [exporting,setExporting]=useState(false);
+  async function exportFile(task:()=>Promise<void>){
+    if(exporting)return;
+    setExporting(true);
+    try{await task();}catch{notify("Could not generate the report. Check connectivity and try again.");}
+    finally{setExporting(false);}
+  }
   const [selectedExamFilter, setSelectedExamFilter] = useState<string>("all");
   const [hoveredBarIdx, setHoveredBarIdx] = useState<number>(1); // Highlight 'A' band by default
 
@@ -51,7 +58,7 @@ export function AnalyticsExportView() {
 
   const activeExamObj =
     selectedExamFilter === "all"
-      ? exams[0]
+      ? undefined
       : exams.find((e) => e.id === selectedExamFilter) || exams[0];
 
   const stats = useMemo(() => {
@@ -236,15 +243,16 @@ export function AnalyticsExportView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {!activeExamObj&&<span className="text-xs">Select an examination for its class PDF.</span>}
           {activeExamObj && (
             <button
               type="button"
-              onClick={async () => {
+              disabled={exporting||!filteredSubs.length} onClick={()=>void exportFile(async()=>{
                 const cohort =
                   selectedExamFilter === "all" ? submissions : filteredSubs;
                 await downloadClassSummaryPDF(activeExamObj, cohort);
                 notify("Downloaded Class Result Sheet (PDF).");
-              }}
+              })}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded border border-light-primary text-light-primary hover:bg-light-surface-container-low text-xs sm:text-sm font-semibold"
             >
               <FileText className="w-4 h-4" />
@@ -254,10 +262,10 @@ export function AnalyticsExportView() {
 
           <button
             type="button"
-            onClick={async () => {
+            disabled={exporting||!filteredSubs.length} onClick={()=>void exportFile(async()=>{
               await downloadClassResultsExcel(exams, submissions, selectedExamFilter);
               notify("Downloaded Excel (.xlsx) Class Result Sheet.");
-            }}
+            })}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-emerald text-white hover:opacity-95 text-xs sm:text-sm font-semibold shadow-sm"
           >
             <FileSpreadsheet className="w-4 h-4" />
@@ -547,10 +555,10 @@ export function AnalyticsExportView() {
                   <td className="px-4 py-3 text-right">
                     <button
                       type="button"
-                      onClick={async () => {
+                      disabled={exporting||!filteredSubs.length} onClick={()=>void exportFile(async()=>{
                         await downloadStudentMarksheetPDF(sub, ex);
                         notify(`Downloaded PDF marksheet for ${sub.studentName}.`);
-                      }}
+                      })}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold"
                     >
                       <Download className="w-3.5 h-3.5" />

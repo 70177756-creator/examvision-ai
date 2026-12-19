@@ -1,5 +1,23 @@
 import { Exam, StudentSubmission } from "@/types/exam";
 
+export function questionReport(q: StudentSubmission["questionResults"][number], exam?: Exam) {
+  const source=exam?.questions?.find(item=>item.id===q.questionId);
+  const a=q.assessment;
+  const label="Q"+(source?.sourceNumber?.filter(Boolean).join(".")||q.questionNumber);
+  const official=a?.referenceAnswer||source?.referenceAnswer||source?.correctOption||source?.acceptedBlanks?.join(" / ")||"Unavailable";
+  const evaluation=[
+    ...q.criteriaResults.map(c=>"["+c.awarded+"/"+c.weight+"] "+c.description),
+    q.teacherOverridden?"Teacher override: "+q.awardedMarks+"/"+q.maxMarks:"",
+    a?"AI assessment: "+a.awardedMarks+"/"+a.maxMarks+" ("+a.modelId+")":"",
+    ...(a?.criteriaResults??[]).map(c=>c.criterionDescription+" "+c.awardedMarks+"/"+c.maxMarks+" ? "+c.explanation+" "+c.studentEvidence),
+    ...(a?.mistakes??[]).map(m=>"Mistake: "+m.description+" "+m.correction),
+    ...(a?.deductions??[]).map(d=>"-"+d.marksDeducted+" ? "+d.reason+" ? "+d.correction),
+    a?.feedback||q.feedback,
+    ...(a?.reviewReasons??[])
+  ].filter(Boolean).join("\n");
+  return {label,official,evaluation};
+}
+
 async function loadLogoBase64(): Promise<string | null> {
   try {
     const res = await fetch("/logo-256.png?v=3");
@@ -26,14 +44,16 @@ export function computeLetterGrade(pct: number): string {
 
 export async function downloadStudentMarksheetPDF(
   submission: StudentSubmission,
-  exam: Exam | undefined
+  exam: Exam | undefined,
+  output?: (bytes: ArrayBuffer) => void
 ): Promise<void> {
-  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+  const [{ jsPDF }, { autoTable }] = await Promise.all([
     import("jspdf"),
     import("jspdf-autotable"),
   ]);
 
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  await loadFont(doc);
   const logoDataUrl = await loadLogoBase64();
 
   // Slate Navy Top Header Band
@@ -45,11 +65,11 @@ export async function downloadStudentMarksheetPDF(
   }
 
   doc.setTextColor(248, 250, 252);
-  doc.setFont("helvetica", "bold");
+  doc.setFont("DejaVu", "bold");
   doc.setFontSize(19);
   doc.text("ExamVision AI — Official Graded Marksheet", 100, 38);
 
-  doc.setFont("helvetica", "normal");
+  doc.setFont("DejaVu", "normal");
   doc.setFontSize(10.5);
   doc.setTextColor(180, 197, 255);
   doc.text(
@@ -65,7 +85,7 @@ export async function downloadStudentMarksheetPDF(
   doc.roundedRect(34, 104, 527, 74, 6, 6, "FD");
 
   doc.setTextColor(25, 27, 35);
-  doc.setFont("helvetica", "bold");
+  doc.setFont("DejaVu", "bold");
   doc.setFontSize(11);
   doc.text(`Candidate Name: ${submission.studentName}`, 48, 126);
   doc.text(`Roll Number: ${submission.rollNumber}`, 48, 145);
@@ -85,7 +105,7 @@ export async function downloadStudentMarksheetPDF(
   doc.setFontSize(16);
   doc.setTextColor(0, 74, 198);
   doc.text(
-    `Score: ${submission.totalAwarded.toFixed(1)} / ${submission.totalMax.toFixed(1)} (${submission.percentage.toFixed(
+    `Score: ${submission.totalAwarded.toFixed(2)} / ${submission.totalMax.toFixed(2)} (${submission.percentage.toFixed(
       1
     )}%)`,
     340,
@@ -96,42 +116,29 @@ export async function downloadStudentMarksheetPDF(
 
   // Per-Question Rubric Breakdown Table
   const tableRows = submission.questionResults.map((qr) => {
-    const satisfied = qr.criteriaResults
-      .filter((c) => c.satisfied)
-      .map((c) => `[+${c.awarded}/${c.weight}] ${c.description}`)
-      .join("\n");
-    const missing = qr.criteriaResults
-      .filter((c) => !c.satisfied)
-      .map((c) => `[0/${c.weight}] ${c.description}`)
-      .join("\n");
-    const rubricSummary = [
-      satisfied ? `Satisfied:\n${satisfied}` : "",
-      missing ? `Missing:\n${missing}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
+    const {label,official,evaluation}=questionReport(qr,exam);
     return [
-      `Q${qr.questionNumber}`,
-      qr.extractedText || "(Blank)",
-      rubricSummary || qr.feedback,
-      `${qr.awardedMarks.toFixed(1)} / ${qr.maxMarks.toFixed(1)}`,
-      qr.needsHumanReview ? "Pending Review" : "Verified",
+      label,
+      "Student: "+(qr.extractedText||"(Blank)")+"\nOfficial: "+official,
+      evaluation,
+      qr.awardedMarks.toFixed(3).replace(/0$/,"")+" / "+qr.maxMarks.toFixed(3).replace(/0$/,""),
+      submission.reviewStatus.replaceAll("_"," "),
+
     ];
   });
 
   autoTable(doc, {
     startY: 196,
     margin: { left: 34, right: 34 },
-    head: [["Q#", "Student Answer", "Marking Breakdown", "Marks", "Status"]],
+    head: [["Q#", "Answers", "Marking Breakdown", "Marks", "Status"]],
     body: tableRows,
-    styles: { fontSize: 8.8, cellPadding: 6, valign: "top", textColor: [25, 27, 35] },
+    styles: { font: "DejaVu", fontSize: 8.8, cellPadding: 6, valign: "top", textColor: [25, 27, 35] },
     headStyles: { fillColor: [0, 74, 198], textColor: [255, 255, 255], fontStyle: "bold" },
     alternateRowStyles: { fillColor: [250, 248, 255] },
     columnStyles: {
       0: { cellWidth: 54, fontStyle: "bold" },
       1: { cellWidth: 145 },
-      2: { cellWidth: 200 },
+      2: { cellWidth: 200.28 },
       3: { cellWidth: 64, halign: "right", fontStyle: "bold" },
       4: { cellWidth: 64, halign: "center" },
     },
@@ -147,19 +154,22 @@ export async function downloadStudentMarksheetPDF(
   );
 
   const safeRoll = submission.rollNumber.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (output) return output(doc.output("arraybuffer"));
   doc.save(`ExamVision_Marksheet_${safeRoll}.pdf`);
 }
 
 export async function downloadClassSummaryPDF(
   exam: Exam,
-  submissions: StudentSubmission[]
+  submissions: StudentSubmission[],
+  output?: (bytes: ArrayBuffer) => void
 ): Promise<void> {
-  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+  const [{ jsPDF }, { autoTable }] = await Promise.all([
     import("jspdf"),
     import("jspdf-autotable"),
   ]);
 
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "a4" });
+  await loadFont(doc);
   const logoDataUrl = await loadLogoBase64();
 
   doc.setFillColor(15, 23, 42);
@@ -169,10 +179,10 @@ export async function downloadClassSummaryPDF(
   }
 
   doc.setTextColor(248, 250, 252);
-  doc.setFont("helvetica", "bold");
+  doc.setFont("DejaVu", "bold");
   doc.setFontSize(18);
   doc.text(`ExamVision AI — Class Result Sheet`, 98, 38);
-  doc.setFont("helvetica", "normal");
+  doc.setFont("DejaVu", "normal");
   doc.setFontSize(10.5);
   doc.setTextColor(180, 197, 255);
   doc.text(`${exam.title}  |  ${exam.subject} (${exam.gradeLevel})`, 98, 57);
@@ -184,7 +194,7 @@ export async function downloadClassSummaryPDF(
   const reviewCount = submissions.filter((s) => s.needsHumanReview && s.reviewStatus !== "teacher_approved").length;
 
   doc.setTextColor(25, 27, 35);
-  doc.setFont("helvetica", "bold");
+  doc.setFont("DejaVu", "bold");
   doc.setFontSize(11);
   doc.text(
     `Students Graded: ${submissions.length}    |    Class Average: ${avgPct.toFixed(
@@ -201,7 +211,7 @@ export async function downloadClassSummaryPDF(
     body: submissions.map((s) => [
       s.rollNumber,
       s.studentName,
-      `${s.totalAwarded.toFixed(1)} / ${s.totalMax.toFixed(1)}`,
+      `${s.totalAwarded.toFixed(2)} / ${s.totalMax.toFixed(2)}`,
       `${s.percentage.toFixed(1)}%`,
       computeLetterGrade(s.percentage),
       s.reviewStatus === "teacher_approved"
@@ -210,12 +220,13 @@ export async function downloadClassSummaryPDF(
         ? "Pending Review"
         : "Verified",
     ]),
-    styles: { fontSize: 9.2, cellPadding: 6 },
+    styles: { font: "DejaVu", fontSize: 9.2, cellPadding: 6 },
     headStyles: { fillColor: [0, 74, 198], textColor: [255, 255, 255], fontStyle: "bold" },
     alternateRowStyles: { fillColor: [243, 243, 254] },
   });
 
   const safeTitle = exam.title.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
+  if (output) return output(doc.output("arraybuffer"));
   doc.save(`ExamVision_Class_Marksheet_${safeTitle}.pdf`);
 }
 
@@ -224,7 +235,12 @@ export async function downloadClassResultsExcel(
   submissions: StudentSubmission[],
   selectedExamId?: string
 ): Promise<void> {
-  const XLSX = await import("xlsx");
+  const workbook = await classWorkbook(exams, submissions, selectedExamId);
+  await workbook.toFile("ExamVision_Class_Result_Sheet.xlsx");
+}
+
+export async function classWorkbook(exams: Exam[], submissions: StudentSubmission[], selectedExamId?: string) {
+  const { default: write } = await import("write-excel-file/browser");
   const filteredSubs =
     selectedExamId && selectedExamId !== "all"
       ? submissions.filter((s) => s.examId === selectedExamId)
@@ -257,7 +273,12 @@ export async function downloadClassResultsExcel(
         "Roll Number": s.rollNumber,
         "Student Name": s.studentName,
         Exam: ex?.title ?? s.examId,
-        "Question #": `Q${qr.questionNumber}`,
+        "Question #": questionReport(qr,ex).label,
+        "Official Answer": questionReport(qr,ex).official,
+        "Evaluation": questionReport(qr,ex).evaluation,
+        "Teacher Override": qr.teacherOverridden?"YES":"NO",
+        "Review Status": s.reviewStatus,
+        "Rubric": qr.assessment?.rubricVersion??"",
         Type: qr.questionType,
         "Student Answer": qr.extractedText,
         "Awarded Marks": Number(qr.awardedMarks.toFixed(2)),
@@ -275,11 +296,18 @@ export async function downloadClassResultsExcel(
     }
   }
 
-  const wb = XLSX.utils.book_new();
-  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
-  const wsQuestions = XLSX.utils.json_to_sheet(questionRows);
-  XLSX.utils.book_append_sheet(wb, wsSummary, "Class_Results");
-  XLSX.utils.book_append_sheet(wb, wsQuestions, "Per_Question_Rubrics");
+  function sheet(name: string, rows: Record<string, string | number>[]) {
+    return { sheet: name, data: [Object.keys(rows[0] || {}), ...rows.map(row => Object.values(row))] };
+  }
+  return write([sheet("Class_Results", summaryRows), sheet("Per_Question_Rubrics", questionRows)]);
+}
 
-  XLSX.writeFile(wb, "ExamVision_Class_Result_Sheet.xlsx");
+async function loadFont(doc: import("jspdf").jsPDF) {
+  const res = await fetch("/fonts/DejaVuSans.ttf");
+  if (!res.ok) throw new Error("Export font unavailable");
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let font = "";
+  for (let i = 0; i < bytes.length; i += 8192) font += String.fromCharCode(...bytes.subarray(i, i+8192));
+  doc.addFileToVFS("DejaVuSans.ttf", btoa(font));
+  for (const style of ["normal", "bold"]) doc.addFont("DejaVuSans.ttf", "DejaVu", style);
 }

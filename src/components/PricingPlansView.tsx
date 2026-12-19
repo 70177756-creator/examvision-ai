@@ -22,7 +22,7 @@ import {
 import { useExamVision } from "@/context/ExamVisionContext";
 import {
   PayerMethodId,
-  selectActiveReceivingWallet,
+  ReceivingWalletAccount,
   SubscriptionPlanId,
 } from "@/lib/appConfig";
 import {
@@ -92,7 +92,7 @@ const BUYER_PAYMENT_METHODS: {
 export function PricingPlansView() {
   const {
     appConfig,
-    receivingWallets,
+
     quota,
     currentUser,
     requestPlanUpgrade,
@@ -164,31 +164,28 @@ export function PricingPlansView() {
 
   const modalPricing = selectedPlanModal ? getPlanPricing(selectedPlanModal) : null;
 
-  // Smart Automatic Wallet Failover: picks #1 NayaPay -> shifts to #2 JazzCash -> shifts to #3 EasyPaisa automatically when daily/monthly limits hit
-  const routedReceivingWallet = useMemo(() => {
-    return selectActiveReceivingWallet(receivingWallets, modalPricing?.pkr || 2780);
-  }, [receivingWallets, modalPricing?.pkr]);
+  const [routedReceivingWallet, setWallet] = useState<Pick<ReceivingWalletAccount,
+    "id" | "accountNumber" | "accountName" | "provider" | "checkoutUrl">>({
+      id: "", accountNumber: "", accountName: "", provider: ""
+    });
 
   const activeMethodMeta =
     BUYER_PAYMENT_METHODS.find((m) => m.id === selectedBuyerMethod) ||
     BUYER_PAYMENT_METHODS[0];
 
-  const cardGatewayUrl = useMemo(() => {
-    if (!selectedPlanModal || selectedPlanModal === "free") return "";
-    if (routedReceivingWallet.checkoutUrl?.startsWith("http")) {
-      return routedReceivingWallet.checkoutUrl;
-    }
-    const planLink =
-      selectedPlanModal === "pro_monthly"
-        ? appConfig.checkoutUrls.pro_monthly
-        : selectedPlanModal === "pro_yearly"
-        ? appConfig.checkoutUrls.pro_yearly
-        : appConfig.checkoutUrls.organization;
-    return planLink?.startsWith("http") ? planLink : "";
-  }, [selectedPlanModal, routedReceivingWallet, appConfig.checkoutUrls]);
+  const cardGatewayUrl = routedReceivingWallet.checkoutUrl?.startsWith("https://") ? routedReceivingWallet.checkoutUrl : "";
 
-  const handleChoosePlan = (planId: SubscriptionPlanId) => {
+  const handleChoosePlan = async (planId: SubscriptionPlanId) => {
     if (planId === "free") return;
+    try {
+      const res = await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "checkout", requestedPlan: planId, annual: orgBillingCycle === "yearly" }) });
+      if (!res.ok) throw new Error();
+      setWallet(await res.json());
+    } catch {
+      notify("Payment instructions unavailable. Please try again later.");
+      return;
+    }
     setAutoRenewAtCheckout(true);
     setSelectedPlanModal(planId);
   };
@@ -209,6 +206,7 @@ export function PricingPlansView() {
   const handleReceiptFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 3000000) return notify("Choose a receipt of 3 MB or less.");
     const reader = new FileReader();
     reader.onloadend = () => {
       if (typeof reader.result === "string") {
@@ -232,6 +230,7 @@ export function PricingPlansView() {
     setSubmitting(true);
     const ok = await requestPlanUpgrade({
       requestedPlan: selectedPlanModal,
+      annual: orgBillingCycle === "yearly",
       amountUsd: modalPricing.usd,
       amountPkr: modalPricing.pkr,
       paymentMethod: activeMethodMeta.label,
@@ -964,7 +963,7 @@ export function PricingPlansView() {
                     </span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       onChange={handleReceiptFile}
                       className="hidden"
                     />

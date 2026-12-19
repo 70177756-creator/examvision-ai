@@ -45,7 +45,7 @@ const FEATURES = [
   {
     icon: ScanLine,
     title: "Scan papers with your phone",
-    text: "Hold each page under the camera — it captures automatically and reads the student's answers.",
+    text: "Hold each page under the camera — capture automatically, then review each page before OCR.",
   },
   {
     icon: Flag,
@@ -636,7 +636,7 @@ export function AuthScreen() {
                     autoComplete="name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Muhammad Saim"
+                    placeholder="e.g. "
                     className={inputCls}
                   />
                 </div>

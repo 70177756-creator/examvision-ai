@@ -1,6 +1,8 @@
-import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
+import { RequestError } from "./security";
+import { sql, and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { getDbConnection } from "@/db";
 import {
+  approvedRubrics,
   exams,
   gradedAnswers,
   questions,
@@ -32,6 +34,7 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
     .orderBy(desc(exams.createdAt));
   if (examRows.length === 0) return [];
 
+  const approvals = await db.select({examId:approvedRubrics.examId, version:approvedRubrics.version, digest:approvedRubrics.digest, draftId:approvedRubrics.draftId}).from(approvedRubrics).where(eq(approvedRubrics.ownerId,userId));
   const questionRows = await db
     .select()
     .from(questions)
@@ -48,6 +51,10 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
       type: qr.type as QuestionType,
       prompt: qr.prompt,
       maxMarks: qr.maxMarks,
+      markingIncrement:rubricJson.markingIncrement,
+      sourceNumber:rubricJson.sourceNumber,
+      optionalGroup:rubricJson.optionalGroup ?? null,
+      optionalChoose:rubricJson.optionalChoose,
       mcqOptions: rubricJson.mcqOptions,
       correctOption: rubricJson.correctOption,
       acceptedBlanks: rubricJson.acceptedBlanks,
@@ -59,6 +66,7 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
 
   return examRows.map((er) => ({
     id: er.id,
+    approval:approvals.find(a=>a.examId===er.id),
     title: er.title,
     subject: er.subject,
     gradeLevel: er.gradeLevel,
@@ -127,6 +135,7 @@ export async function fetchAllSubmissionsFromDb(userId: string): Promise<Student
       criteriaResults: ev.criteriaResults || [],
       feedback: ev.feedback || "",
       gradingEngine: ev.gradingEngine || "",
+      assessment: ev.assessment,
     });
     gaBySub.set(ga.submissionId, list);
   }
@@ -145,7 +154,7 @@ export async function fetchAllSubmissionsFromDb(userId: string): Promise<Student
       (sr.status !== "teacher_approved" && qResults.some((q) => q.needsHumanReview));
 
     return {
-      id: sr.id,
+      id: sr.id, reviewRevision:sr.reviewRevision,
       examId: sr.examId,
       studentName: sr.studentName,
       rollNumber: sr.studentRollNo,
@@ -188,6 +197,10 @@ export async function upsertExamInDb(exam: Exam, userId: string): Promise<Exam> 
     return exam;
   }
 
+  if ((await db.select({id:approvedRubrics.examId}).from(approvedRubrics).where(eq(approvedRubrics.examId,exam.id))).length) throw new Error("FORBIDDEN");
+  const ids = exam.questions.map(q => q.id);
+  if (ids.length && (await db.select({ examId: questions.examId }).from(questions)
+    .where(inArray(questions.id, ids))).some(row => row.examId !== exam.id)) throw new Error("FORBIDDEN");
   const existing = await db.select().from(exams).where(eq(exams.id, exam.id)).limit(1);
 
   if (existing.length > 0) {
@@ -201,7 +214,7 @@ export async function upsertExamInDb(exam: Exam, userId: string): Promise<Exam> 
         term: exam.term,
         totalMarks: exam.totalMarks,
       })
-      .where(eq(exams.id, exam.id));
+      .where(and(eq(exams.id, exam.id), eq(exams.createdBy, userId)));
   } else {
     await db.insert(exams).values({
       id: exam.id,
@@ -236,6 +249,10 @@ export async function upsertExamInDb(exam: Exam, userId: string): Promise<Exam> 
   for (const q of exam.questions) {
     const rubricPayload = {
       criteria: q.rubricCriteria,
+      markingIncrement: q.markingIncrement,
+      sourceNumber: q.sourceNumber,
+      optionalGroup: q.optionalGroup ?? null,
+      optionalChoose: q.optionalChoose,
       mcqOptions: q.mcqOptions,
       correctOption: q.correctOption,
       acceptedBlanks: q.acceptedBlanks,
@@ -251,7 +268,7 @@ export async function upsertExamInDb(exam: Exam, userId: string): Promise<Exam> 
           rubricCriteria: rubricPayload,
           referenceAnswer: q.referenceAnswer,
         })
-        .where(eq(questions.id, q.id));
+        .where(and(eq(questions.id, q.id), eq(questions.examId, exam.id)));
     } else {
       await db.insert(questions).values({
         id: q.id,
@@ -292,6 +309,8 @@ export async function insertSubmissionInDb(
     return sub;
   }
 
+  const exam = await fetchExamByIdFromDb(sub.examId, userId);
+  if (!exam || sub.questionResults.some(r => !exam.questions.some(q => q.id === r.questionId))) throw new Error("FORBIDDEN");
   await db.insert(submissions).values({
     id: sub.id,
     examId: sub.examId,
@@ -317,6 +336,7 @@ export async function insertSubmissionInDb(
         imageUrl: primaryImageUrl,
         ocrText: qr.extractedText,
         rubricEvidence: {
+          assessment: qr.assessment,
           criteriaResults: qr.criteriaResults,
           feedback: qr.feedback,
           gradingEngine: qr.gradingEngine,
@@ -337,48 +357,47 @@ export async function updateSubmissionInDb(
   sub: StudentSubmission,
   userId: string
 ): Promise<StudentSubmission | null> {
-  // Ownership check: the paper must belong to one of this teacher's exams
-  const owned = await fetchSubmissionByIdFromDb(sub.id, userId);
-  if (!owned) return null;
 
-  const { db } = await getDbConnection();
-  if (!db) {
-    const mem = getInMemoryStore();
-    const idx = mem.submissions.findIndex((s) => s.id === sub.id);
-    if (idx >= 0) mem.submissions[idx] = sub;
-    return sub;
-  }
-
-  await db
-    .update(submissions)
-    .set({
-      studentName: sub.studentName,
-      studentRollNo: sub.rollNumber,
-      status: sub.reviewStatus,
-      totalMarks: sub.totalAwarded,
-      maxTotalMarks: sub.totalMax,
-      overallConfidence: sub.overallConfidence,
-    })
-    .where(eq(submissions.id, sub.id));
-
-  for (const qr of sub.questionResults) {
-    await db
-      .update(gradedAnswers)
-      .set({
-        ocrText: qr.extractedText,
-        rubricEvidence: {
-          criteriaResults: qr.criteriaResults,
-          feedback: qr.feedback,
-          gradingEngine: qr.gradingEngine,
-          selectedOption: qr.selectedOption,
-        },
-        awardedMarks: qr.awardedMarks,
-        confidenceScore: qr.confidence,
-        needsReview: qr.needsHumanReview,
-        teacherOverridden: Boolean(qr.teacherOverridden),
-      })
-      .where(eq(gradedAnswers.id, `ga-${sub.id}-${qr.questionId}`));
-  }
-
-  return (await fetchSubmissionByIdFromDb(sub.id, userId)) ?? sub;
+  if(!sub?.id)throw new RequestError();
+  const owned=await fetchSubmissionByIdFromDb(sub.id,userId);
+  if(!owned||owned.examId!==sub.examId)return null;
+  if(sub.reviewRevision!==owned.reviewRevision)throw new RequestError(409);
+  const exam=await fetchExamByIdFromDb(owned.examId,userId);
+  if(!exam||!Array.isArray(sub.questionResults)||sub.questionResults.length!==owned.questionResults.length)throw new RequestError();
+  const final=sub.reviewStatus==="teacher_approved";
+  const changes=owned.questionResults.map(old=>{
+    const result=sub.questionResults.find(r=>r.questionId===old.questionId);
+    const increment=exam.questions.find(q=>q.id===old.questionId)?.markingIncrement??0.001;
+    if(!result||!Number.isFinite(result.awardedMarks)||result.awardedMarks<0||result.awardedMarks>old.maxMarks||
+      (result.awardedMarks!==old.awardedMarks&&Math.abs(result.awardedMarks/increment-Math.round(result.awardedMarks/increment))>1e-6)||
+      typeof result.extractedText!=="string"||result.extractedText.length>30000||
+      !Array.isArray(result.criteriaResults)||result.criteriaResults.length!==old.criteriaResults.length)throw new RequestError();
+    const criteria=old.criteriaResults.map(c=>{
+      const item=result.criteriaResults.find(i=>i.criterionId===c.criterionId);
+      if(!item||!Number.isFinite(item.awarded)||item.awarded<0||item.awarded>c.weight)throw new RequestError();
+      return {...c,awarded:item.awarded,satisfied:item.awarded===c.awarded?c.satisfied:item.awarded===c.weight};
+    });
+    const changed=result.awardedMarks!==old.awardedMarks||old.extractedText!==result.extractedText||
+      criteria.some((c,i)=>c.awarded!==old.criteriaResults[i].awarded);
+    return {qid:old.questionId,marks:result.awardedMarks,answer:result.extractedText,criteria,
+      overridden:!!old.teacherOverridden||changed||!!result.teacherOverridden,
+      review:!final&&!changed&&old.needsHumanReview};
+  });
+  const total=Number(changes.reduce((n,r)=>n+r.marks,0).toFixed(3));
+  const {db}=await getDbConnection();
+  // Claim the revision and write all teacher decisions in one statement on both drivers.
+  const saved=await db!.execute(sql`
+    WITH paper AS (
+      UPDATE submissions SET review_revision=review_revision+1, status=${final?"teacher_approved":"needs_review"},
+        total_marks=${total}
+      WHERE id=${owned.id} AND review_revision=${owned.reviewRevision}
+        AND exam_id IN (SELECT id FROM exams WHERE created_by=${userId}) RETURNING id
+    )
+    UPDATE graded_answers g SET ocr_text=c.answer, awarded_marks=c.marks, teacher_overridden=c.overridden,
+      needs_review=c.review, rubric_evidence=jsonb_set(g.rubric_evidence,'{criteriaResults}',c.criteria)
+    FROM paper,jsonb_to_recordset(${JSON.stringify(changes)}::jsonb)
+      AS c(qid text,marks float8,answer text,criteria jsonb,overridden boolean,review boolean)
+    WHERE g.submission_id=paper.id AND g.question_id=c.qid RETURNING g.id`);
+  if(!saved.rows.length)throw new RequestError(409);
+  return fetchSubmissionByIdFromDb(owned.id,userId);
 }

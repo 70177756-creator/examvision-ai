@@ -4,6 +4,8 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   MCQ: "Multiple Choice",
   FILL_BLANK: "Fill in the Blank",
   SHORT_ANSWER: "Short Answer",
+  LONG_ANSWER: "Long Answer",
+  PROGRAMMING: "Programming",
   MATH: "Math / Numerical",
 };
 

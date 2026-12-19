@@ -1,5 +1,7 @@
 "use client";
 
+import { GradingPanel, useGrading } from "./GradingProgress";
+
 import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
@@ -12,7 +14,7 @@ import {
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
 import { GradedQuestionResult, StudentSubmission } from "@/types/exam";
-import { downloadStudentMarksheetPDF } from "@/lib/exportUtils";
+import { questionReport, downloadStudentMarksheetPDF } from "@/lib/exportUtils";
 import { describePageIssues, QUESTION_TYPE_LABELS } from "@/lib/labels";
 
 type ReviewTab = "needs_review" | "all" | "verified";
@@ -25,13 +27,19 @@ export function ReviewQueueView() {
     setSelectedReviewId,
     setActiveSection,
     updateSubmission,
+    addSubmissionLocal,
     notify,
   } = useExamVision();
 
-  const [activeTab, setActiveTab] = useState<ReviewTab>("needs_review");
+  const [activeTab, setActiveTab] = useState<ReviewTab>(submissions.find(s=>s.id===selectedReviewId)?.needsHumanReview===false ? "all" : "needs_review");
   const [answerEdits, setAnswerEdits] = useState<Record<string, string>>({});
   const [scoreOverrides, setScoreOverrides] = useState<Record<string, string>>({});
-  const [regradingQId, setRegradingQId] = useState<string | null>(null);
+  const grading = useGrading(paper => {
+    addSubmissionLocal(paper);
+    setSelectedReviewId(paper.id);
+    setActiveTab("all");
+    notify("Regrading saved. Review the new score before approval.");
+  });
 
   const needsReviewList = submissions.filter(
     (s) => s.needsHumanReview && s.reviewStatus !== "teacher_approved"
@@ -67,45 +75,28 @@ export function ReviewQueueView() {
 
   const handleRegradeAnswer = async (qr: GradedQuestionResult) => {
     if (!activeSub) return;
-    setRegradingQId(qr.questionId);
-    try {
-      const editedText = answerEdits[qr.questionId] ?? qr.extractedText;
-      const res = await fetch("/api/grade", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "regrade_question",
-          submissionId: activeSub.id,
-          questionId: qr.questionId,
-          editedOcrText: editedText,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        await updateSubmission(data.submission);
-        notify(`Re-graded Question ${qr.questionNumber}.`);
-      }
-    } finally {
-      setRegradingQId(null);
-    }
+    await grading.run({
+      mode:"regrade_question", submissionId:activeSub.id, questionId:qr.questionId,
+      editedOcrText:answerEdits[qr.questionId] ?? qr.extractedText,
+    });
   };
 
   const handleOverrideMarks = async (qr: GradedQuestionResult) => {
     if (!activeSub) return;
-    const parsed = Math.min(
-      qr.maxMarks,
-      Math.max(0, Number(scoreOverrides[qr.questionId] ?? qr.awardedMarks))
-    );
+    const parsed=Number(scoreOverrides[qr.questionId]);
+    const increment=activeExam?.questions.find(q=>q.id===qr.questionId)?.markingIncrement??0.001;
+    if(!scoreOverrides[qr.questionId]?.trim()||!Number.isFinite(parsed)||parsed<0||parsed>qr.maxMarks||Math.abs(parsed/increment-Math.round(parsed/increment))>1e-6){
+      notify("Enter a mark from 0 to "+qr.maxMarks+" in steps of "+increment+".");return;
+    }
     const updatedQuestions = activeSub.questionResults.map((item) =>
       item.questionId === qr.questionId
         ? {
             ...item,
             extractedText: answerEdits[qr.questionId] ?? item.extractedText,
-            awardedMarks: Number(parsed.toFixed(2)),
-            confidence: 1.0,
+            awardedMarks: parsed,
+            confidence: item.confidence,
             needsHumanReview: false,
             teacherOverridden: true,
-            feedback: "Reviewed and adjusted by teacher.",
           }
         : item
     );
@@ -113,7 +104,6 @@ export function ReviewQueueView() {
     const totalAwarded = Number(
       updatedQuestions.reduce((acc, q) => acc + q.awardedMarks, 0).toFixed(2)
     );
-    const anyStillFlagged = updatedQuestions.some((q) => q.needsHumanReview);
 
     const updatedSub: StudentSubmission = {
       ...activeSub,
@@ -128,11 +118,12 @@ export function ReviewQueueView() {
           Math.max(1, updatedQuestions.length)
         ).toFixed(4)
       ),
-      needsHumanReview: anyStillFlagged,
-      reviewStatus: anyStillFlagged ? "needs_review" : "teacher_approved",
+      needsHumanReview: true,
+      reviewStatus: "needs_review",
     };
 
-    await updateSubmission(updatedSub);
+    if (!await updateSubmission(updatedSub)) return;
+    setSelectedReviewId(activeSub.id);setActiveTab("all");
     notify(`Saved ${parsed}/${qr.maxMarks} marks for Question ${qr.questionNumber}.`);
   };
 
@@ -171,6 +162,7 @@ export function ReviewQueueView() {
       updatedQuestions.reduce((acc, q) => acc + q.awardedMarks, 0).toFixed(2)
     );
 
+    setSelectedReviewId(activeSub.id);setActiveTab("all");
     await updateSubmission({
       ...activeSub,
       questionResults: updatedQuestions,
@@ -183,19 +175,21 @@ export function ReviewQueueView() {
 
   const handleApprovePaper = async () => {
     if (!activeSub) return;
+    if(activeSub.questionResults.some(q=>answerEdits[q.questionId]!==q.extractedText||Number(scoreOverrides[q.questionId])!==q.awardedMarks)){
+      notify("Save edited answers and marks before approval.");return;
+    }
+    if(!window.confirm("Finalize the saved marks for "+activeSub.studentName+"?"))return;
     const approvedQuestions = activeSub.questionResults.map((q) => ({
       ...q,
       needsHumanReview: false,
-      confidence: Math.max(q.confidence, 0.95),
     }));
-    await updateSubmission({
+    const saved = await updateSubmission({
       ...activeSub,
       questionResults: approvedQuestions,
       needsHumanReview: false,
-      overallConfidence: Math.max(activeSub.overallConfidence, 0.95),
       reviewStatus: "teacher_approved",
     });
-    notify(`Approved marksheet for ${activeSub.studentName}.`);
+    if (saved) {setActiveTab("all");setSelectedReviewId(activeSub.id);notify(`Approved marksheet for ${activeSub.studentName}.`);}
   };
 
   if (submissions.length === 0) {
@@ -358,8 +352,8 @@ export function ReviewQueueView() {
                   <p className="text-xs text-light-on-surface-variant">
                     {activeExam?.title} · Total Score:{" "}
                     <strong className="text-light-primary">
-                      {activeSub.totalAwarded.toFixed(1)} /{" "}
-                      {activeSub.totalMax.toFixed(1)} ({activeSub.percentage.toFixed(1)}%)
+                      {activeSub.totalAwarded.toFixed(2)} /{" "}
+                      {activeSub.totalMax.toFixed(2)} ({activeSub.percentage.toFixed(1)}%)
                     </strong>
                   </p>
                 </div>
@@ -367,7 +361,7 @@ export function ReviewQueueView() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => downloadStudentMarksheetPDF(activeSub, activeExam)}
+                    onClick={() => void downloadStudentMarksheetPDF(activeSub, activeExam).catch(()=>notify("Could not generate this marksheet. Check connectivity and try again."))}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
                   >
                     <Download className="w-4 h-4 text-light-primary" />
@@ -387,6 +381,11 @@ export function ReviewQueueView() {
                 </div>
               </div>
 
+              <GradingPanel {...grading} />
+              {activeSub.scannedPages.map(page => page.previewDataUrl?.startsWith("/api/files/") &&
+                <a key={page.id} className="block text-sm underline" href={page.previewDataUrl} target="_blank" rel="noreferrer">
+                  View scanned page {page.pageNumber}
+                </a>)}
               {pageQualityWarning && (
                 <div className="bg-light-amber-container/65 border border-amber-400 rounded-md p-3.5 text-xs text-light-on-amber-container flex items-center gap-2.5">
                   <Flag className="w-4 h-4 shrink-0" />
@@ -395,7 +394,7 @@ export function ReviewQueueView() {
               )}
 
               {activeSub.questionResults.map((qr) => {
-                const needsCheck = qr.confidence < 0.8 || qr.needsHumanReview;
+                const needsCheck = qr.needsHumanReview;
                 return (
                   <article
                     key={qr.questionId}
@@ -409,7 +408,7 @@ export function ReviewQueueView() {
                       <div className="flex flex-col gap-1 max-w-xl">
                         <div className="flex items-center gap-2">
                           <span className="px-2 py-0.5 rounded bg-sidebar text-white font-mono text-xs font-bold">
-                            Q{qr.questionNumber}
+                            {questionReport(qr,activeExam).label}
                           </span>
                           <span className="text-xs font-semibold text-light-primary">
                             {QUESTION_TYPE_LABELS[qr.questionType]}
@@ -439,13 +438,13 @@ export function ReviewQueueView() {
                         </label>
                         <button
                           type="button"
-                          disabled={regradingQId === qr.questionId}
+                          disabled={grading.busy}
                           onClick={() => handleRegradeAnswer(qr)}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-light-primary hover:underline disabled:opacity-50"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                           <span>
-                            {regradingQId === qr.questionId
+                            {grading.busy
                               ? "Re-grading..."
                               : "Re-grade Answer"}
                           </span>
@@ -499,6 +498,11 @@ export function ReviewQueueView() {
                       </div>
                     </div>
 
+                    <div className="rounded bg-light-surface p-3 text-sm whitespace-pre-wrap break-words">
+                      <strong>Official answer</strong>
+                      <p>{questionReport(qr,activeExam).official}</p>
+                      <p className="mt-2">{questionReport(qr,activeExam).evaluation}</p>
+                    </div>
                     {/* Grading Note & Manual Marks Override */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-light-outline-variant">
                       <p className="text-xs text-light-on-surface-variant max-w-md">
@@ -511,7 +515,7 @@ export function ReviewQueueView() {
                         </label>
                         <input
                           type="number"
-                          step="0.5"
+                          step={activeExam?.questions.find(q=>q.id===qr.questionId)?.markingIncrement??0.001}
                           min="0"
                           max={qr.maxMarks}
                           value={scoreOverrides[qr.questionId] ?? qr.awardedMarks}

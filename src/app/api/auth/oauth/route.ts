@@ -1,3 +1,4 @@
+import { guarded, clientKey, limit } from "@/lib/security";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveNeonAuthBaseUrl } from "@/lib/emailValidator";
@@ -7,10 +8,7 @@ type SocialProvider = "google" | "github" | "microsoft";
 const SUPPORTED_PROVIDERS = new Set<SocialProvider>(["google", "github", "microsoft"]);
 
 function resolvePublicOrigin(req: NextRequest): string {
-  const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
-  const host =
-    req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
-  return `${proto}://${host}`.replace(/\/+$/, "");
+  return req.nextUrl.origin;
 }
 
 function redirectWithNotice(origin: string, message: string): NextResponse {
@@ -19,7 +17,8 @@ function redirectWithNotice(origin: string, message: string): NextResponse {
   return NextResponse.redirect(target);
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
+  await limit("OAUTH", clientKey(req));
   const providerRaw = (req.nextUrl.searchParams.get("provider") || "").toLowerCase() as SocialProvider;
   const origin = resolvePublicOrigin(req);
 
@@ -181,3 +180,5 @@ export async function GET(req: NextRequest) {
     `${label} Sign-In is currently unavailable. Please sign up or sign in with your verified email below.`
   );
 }
+
+export const GET = guarded(handleGET);
