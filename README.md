@@ -16,6 +16,20 @@ The production schema already includes migrations 0000 through 0009. Verify it w
 
 The private Vercel schedule `cleanup-expired-auth` runs daily at 03:00 UTC. It removes expired ExamVision sessions and email OTPs in a single transaction.
 
+## Teacher workspace & navigation
+
+ExamVision AI uses a modern SaaS workspace with a deep-navy sidebar and seven primary teacher sections:
+
+1. **Overview** — Real-time workspace counts (exams, papers graded, pending review, grading progress), quick actions, recent exams, and recent grading activity.
+2. **Exams** — Create exams, upload question papers and official teacher solutions, inspect extraction/matching, and approve versioned rubrics.
+3. **Scan & Grade** — Capture student answer sheets via camera or image/PDF upload, crop/rotate pages, verify mapped answers, and run NVIDIA LLM grading.
+4. **Review Queue** — Inspect criterion-level evidence, deduction explanations, and flagged items; override marks and explicitly approve final scores.
+5. **Results & Reports** — View class analytics and download individual PDF marksheets or class Excel workbooks.
+6. **Settings** — Educator account profile, AI grading & privacy safeguards summary, and session controls.
+7. **Help** — Step-by-step workflow documentation, scanning best practices, FAQ, and interactive tour.
+
+Administrator tools (**System Overview**, **User Management**, **Service Health**, **Application Settings**) live in a separate restricted **Administration** area visible only to admin accounts.
+
 ## Teacher workflow
 
 1. Import a question paper and an official solution. Review each page. Complete missing questions and criteria manually if extraction fails.

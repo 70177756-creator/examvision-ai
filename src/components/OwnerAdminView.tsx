@@ -1,2067 +1,763 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
-  BrainCircuit,
-  Check,
+  Activity,
+  CheckCircle2,
+  ClipboardCheck,
   Database,
-  DollarSign,
-  Download,
-  Edit3,
-  ExternalLink,
+  FileText,
   KeyRound,
   Loader2,
-  Plus,
+  Lock,
   RefreshCw,
   Save,
   Search,
+  Server,
   Settings,
+  Shield,
   ShieldAlert,
-  Sparkles,
-  Trash2,
   Users,
-  Wallet,
   X,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+import { DEFAULT_APP_CONFIG, GlobalAppConfig } from "@/lib/appConfig";
 import {
-  DEFAULT_APP_CONFIG,
-  DEFAULT_RECEIVING_ACCOUNTS,
-  GlobalAppConfig,
-  ReceivingWalletAccount,
-  ReceivingWalletWithUsage,
-  selectActiveReceivingWallet,
-  SubscriptionPlanId,
-} from "@/lib/appConfig";
-import {
-  useAnimatedNumber,
-  useVintraModalEntrance,
-  useVintraRiseIn,
-} from "@/lib/motion";
+  EmptyState,
+  PageHeader,
+  SectionCard,
+  StatCard,
+  StatusBadge,
+} from "@/components/ui/Primitives";
 
-type AdminTab = "database" | "requests" | "settings";
-type DbTableName =
-  | "users"
-  | "exams"
-  | "questions"
-  | "submissions"
-  | "gradedAnswers"
-  | "subscriptionRequests"
-  | "trainingSamples";
+type AdminSectionTab = "overview" | "users" | "health" | "settings";
 
-interface AdminPayload {
+interface AdminUserRow {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  department: string;
+  plan: string;
+  dailyPagesUsed: number;
+  monthlyPagesUsed: number;
+  customPageLimit: number | null;
+  createdAt: string;
+}
+
+interface AdminExamRow {
+  id: string;
+  title: string;
+  subject: string;
+  gradeLevel: string;
+  totalMarks: number;
+  createdAt: string;
+}
+
+interface AdminSubmissionRow {
+  id: string;
+  examId: string;
+  status: string;
+  totalMarks: number;
+  maxTotalMarks: number;
+  createdAt: string;
+}
+
+interface AdminDataPayload {
   appConfig: GlobalAppConfig;
-  receivingWallets?: ReceivingWalletWithUsage[];
   tables: {
-    users: {
-      id: string;
-      name: string;
-      email: string;
-      role: string;
-      department: string;
-      plan: string;
-      autoRenew?: boolean;
-      subscriptionStatus?: string;
-      subscriptionRenewsAt?: string | null;
-      dailyPagesUsed: number;
-      monthlyPagesUsed: number;
-      customPageLimit: number | null;
-      createdAt: string;
-    }[];
-    exams: {
-      id: string;
-      title: string;
-      subject: string;
-      gradeLevel: string;
-      totalMarks: number;
-      createdBy: string | null;
-      createdAt: string;
-    }[];
-    questions: {
-      id: string;
-      examId: string;
-      questionNumber: number;
-      type: string;
-      prompt: string;
-      maxMarks: number;
-      referenceAnswer: string;
-    }[];
-    submissions: {
-      id: string;
-      examId: string;
-      studentName: string;
-      studentRollNo: string;
-      status: string;
-      totalMarks: number;
-      maxTotalMarks: number;
-      createdAt: string;
-    }[];
-    gradedAnswers: {
-      id: string;
-      submissionId: string;
-      questionId: string;
-      ocrText: string;
-      awardedMarks: number;
-      needsReview: boolean;
-      teacherOverridden: boolean;
-    }[];
-    subscriptionRequests: {
-      id: string;
-      userId: string;
-      userEmail: string;
-      userName: string;
-      requestedPlan: string;
-      amountUsd: number;
-      amountPkr: number;
-      paymentMethod: string;
-      receivingAccountId?: string;
-      receivingProvider?: string;
-      receivingAccountNumber?: string;
-      autoRenewRequested?: boolean;
-      transactionId: string;
-      senderAccount: string;
-      receiptUrl: string;
-      organizationName: string;
-      notes: string;
-      status: string;
-      createdAt: string;
-    }[];
-    trainingSamples: {
-      id: string;
-      questionType: string;
-      questionPrompt: string;
-      referenceAnswer: string;
-      sanitizedStudentAnswer: string;
-      awardedMarks: number;
-      maxMarks: number;
-      normalizedScore: number;
-      teacherVerified: boolean;
-      trainedInModel: boolean;
-      createdAt: string;
-    }[];
+    users: AdminUserRow[];
+    exams: AdminExamRow[];
+    submissions: AdminSubmissionRow[];
   };
 }
 
-const TABLE_LABELS: Record<DbTableName, string> = {
-  users: "Users & Quotas",
-  exams: "Exams",
-  questions: "Questions",
-  submissions: "Submissions",
-  gradedAnswers: "Graded Answers",
-  subscriptionRequests: "Wallet & Card Payments",
-  trainingSamples: "Training Samples",
-};
+function maskEmail(email: string): string {
+  const parts = email.split("@");
+  if (parts.length !== 2) return "***";
+  const local = parts[0];
+  const visible = local.length <= 2 ? local[0] || "*" : local.slice(0, 2);
+  return `${visible}***@${parts[1]}`;
+}
 
 export function OwnerAdminView() {
   const { refreshState, notify } = useExamVision();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const editModalRef = useRef<HTMLDivElement | null>(null);
 
+  const [activeTab, setActiveTab] = useState<AdminSectionTab>("overview");
   const [loading, setLoading] = useState(true);
-  const [needsClaim, setNeedsClaim] = useState(false);
-  const [zeroAdmins, setZeroAdmins] = useState(false);
+  const [authorized, setAuthorized] = useState(false);
   const [accessCode, setAccessCode] = useState("");
+  const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTabState] = useState<AdminTab>("requests");
-  const [selectedTable, setSelectedTable] = useState<DbTableName>("users");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [adminData, setAdminData] = useState<AdminPayload | null>(null);
+  const [data, setData] = useState<AdminDataPayload | null>(null);
   const [configDraft, setConfigDraft] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [busyAction, setBusyAction] = useState(false);
-  const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
 
-  const [editingRow, setEditingRow] = useState<{
-    table: DbTableName;
-    data: Record<string, unknown>;
+  const [userSearch, setUserSearch] = useState("");
+  const [editingUser, setEditingUser] = useState<AdminUserRow | null>(null);
+  const [savingUser, setSavingUser] = useState(false);
+
+  const [healthStatus, setHealthStatus] = useState<{
+    checkedAt: string;
+    available: boolean;
+    latencyMs: number;
+    error?: string;
   } | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
 
-  // Sync Owner Console sub-tabs (`requests`, `database`, `settings`) with browser/mobile Back button
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const validTabs: AdminTab[] = ["requests", "database", "settings"];
-    const params = new URLSearchParams(window.location.search);
-    const urlAdminTab = params.get("adminTab") as AdminTab | null;
-    if (urlAdminTab && validTabs.includes(urlAdminTab)) {
-      setActiveTabState(urlAdminTab);
+  const checkServiceHealth = useCallback(async () => {
+    setCheckingHealth(true);
+    const start = performance.now();
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      const latencyMs = Math.round(performance.now() - start);
+      const body = await res.json().catch(() => ({}));
+      setHealthStatus({
+        checkedAt: new Date().toLocaleTimeString(),
+        available: res.ok && Boolean(body?.available),
+        latencyMs,
+        error: res.ok ? undefined : body?.error || `HTTP ${res.status}`,
+      });
+    } catch {
+      setHealthStatus({
+        checkedAt: new Date().toLocaleTimeString(),
+        available: false,
+        latencyMs: Math.round(performance.now() - start),
+        error: "Health endpoint unreachable",
+      });
+    } finally {
+      setCheckingHealth(false);
     }
-    const onPopState = (e: PopStateEvent) => {
-      const st = e.state?.examVisionAdminTab as AdminTab | undefined;
-      if (st && validTabs.includes(st)) {
-        setActiveTabState(st);
-        return;
-      }
-      const p = new URLSearchParams(window.location.search).get("adminTab") as AdminTab | null;
-      if (p && validTabs.includes(p)) {
-        setActiveTabState(p);
-      } else {
-        setActiveTabState("requests");
-      }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const setActiveTab = useCallback((next: AdminTab) => {
-    setActiveTabState((prev) => {
-      if (typeof window !== "undefined" && prev !== next) {
-        try {
-          const url = new URL(window.location.href);
-          url.searchParams.set("tab", "owner-admin");
-          url.searchParams.set("adminTab", next);
-          window.history.pushState(
-            { examVisionSection: "owner-admin", examVisionAdminTab: next },
-            "",
-            url.pathname === "/admin" ? `/admin?adminTab=${next}` : `/?tab=owner-admin&adminTab=${next}`
-          );
-        } catch {
-          // ignore
-        }
-      }
-      return next;
-    });
-  }, []);
-
-  useVintraRiseIn(containerRef, [loading, needsClaim, activeTab]);
-  useVintraModalEntrance(editModalRef, Boolean(editingRow));
-
-  const fetchAdminData = useCallback(async () => {
+  const loadAdminData = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/admin", { cache: "no-store" });
-      const data = await res.json();
-      if (res.status === 403 && data.canClaimOwner) {
-        setNeedsClaim(true);
-        setZeroAdmins(Boolean(data.zeroAdminsInDb));
+      if (res.status === 401 || res.status === 403) {
+        setAuthorized(false);
+        setData(null);
         return;
       }
-      if (res.ok) {
-        setNeedsClaim(false);
-        setAdminData(data);
-        const cfg: GlobalAppConfig = data.appConfig || DEFAULT_APP_CONFIG;
-        setConfigDraft({
-          ...cfg,
-          receivingAccounts:
-            Array.isArray(cfg.receivingAccounts) && cfg.receivingAccounts.length > 0
-              ? cfg.receivingAccounts
-              : DEFAULT_RECEIVING_ACCOUNTS,
-        });
+      if (!res.ok) {
+        setAuthorized(false);
+        return;
       }
+      const payload = (await res.json()) as AdminDataPayload;
+      setAuthorized(true);
+      setData(payload);
+      if (payload.appConfig) {
+        setConfigDraft(payload.appConfig);
+      }
+    } catch {
+      setAuthorized(false);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchAdminData();
-  }, [fetchAdminData]);
+    void loadAdminData();
+    void checkServiceHealth();
+  }, [loadAdminData, checkServiceHealth]);
 
   const handleClaimOwner = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!accessCode.trim()) return;
+    setClaiming(true);
     setClaimError(null);
-    setBusyAction(true);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "claim_owner", accessCode }),
+        body: JSON.stringify({ action: "claim_owner", accessCode: accessCode.trim() }),
       });
-      const data = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setClaimError(data.error || "Could not unlock Owner Console.");
+        setClaimError(json.error || "Administrator verification failed.");
         return;
       }
+      setAccessCode("");
       await refreshState();
-      await fetchAdminData();
-      notify("Owner privileges activated on your account.");
+      await loadAdminData();
+      notify("Administrator access verified.");
+    } catch {
+      setClaimError("Could not reach administration service.");
     } finally {
-      setBusyAction(false);
+      setClaiming(false);
     }
   };
 
-  const handleDeleteRow = async (table: DbTableName, id: string) => {
-    setBusyAction(true);
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "delete_row", table, id }),
+        body: JSON.stringify({
+          action: "save_app_config",
+          config: configDraft,
+        }),
       });
-      const data = await res.json();
       if (!res.ok) {
-        notify(data.error || "Could not delete record.");
+        notify("Could not save application settings.");
         return;
       }
-      notify(`Deleted record from ${TABLE_LABELS[table]}.`);
-      await Promise.all([fetchAdminData(), refreshState()]);
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleSaveEditedRow = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRow) return;
-    setBusyAction(true);
-    const actionMap: Record<DbTableName, string> = {
-      users: "update_user",
-      exams: "update_exam",
-      questions: "update_question",
-      submissions: "update_submission",
-      gradedAnswers: "update_graded_answer",
-      subscriptionRequests: "handle_subscription_request",
-      trainingSamples: "delete_row",
-    };
-
-    try {
-      const res = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: actionMap[editingRow.table],
-          ...editingRow.data,
-        }),
-      });
-      if (res.ok) {
-        notify(`Saved changes to ${TABLE_LABELS[editingRow.table]}.`);
-        setEditingRow(null);
-        await Promise.all([fetchAdminData(), refreshState()]);
-      }
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleSaveAppConfig = async (
-    nextCfg: GlobalAppConfig = configDraft,
-    customMsg = "Live app settings & receiving accounts saved!"
-  ) => {
-    const normalizedAccounts = (
-      nextCfg.receivingAccounts?.length
-        ? nextCfg.receivingAccounts
-        : DEFAULT_RECEIVING_ACCOUNTS
-    ).map((acc, idx) => ({
-      ...acc,
-      priority: idx + 1,
-      dailyLimitPkr: Math.max(1000, Number(acc.dailyLimitPkr || 50000)),
-      monthlyLimitPkr: Math.max(1000, Number(acc.monthlyLimitPkr || 200000)),
-    }));
-    const firstEnabled =
-      normalizedAccounts.find((a) => a.enabled) || normalizedAccounts[0] || nextCfg.paymentReceiver;
-    const syncedCfg: GlobalAppConfig = {
-      ...nextCfg,
-      receivingAccounts: normalizedAccounts,
-      paymentReceiver: {
-        ...nextCfg.paymentReceiver,
-        provider: firstEnabled.provider,
-        accountName: firstEnabled.accountName,
-        accountNumber: firstEnabled.accountNumber,
-      },
-    };
-
-    setBusyAction(true);
-    try {
-      const res = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "save_app_config", config: syncedCfg }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        setHasUnsavedChanges(false);
-        if (data.appConfig) setConfigDraft(data.appConfig);
-        notify(customMsg);
-        await Promise.all([fetchAdminData(), refreshState()]);
-      } else {
-        notify(data.error || "Could not save changes. Please try again.");
-      }
+      const json = await res.json().catch(() => ({}));
+      if (json.appConfig) setConfigDraft(json.appConfig);
+      await refreshState();
+      notify("Application settings saved.");
     } catch {
-      notify("Network error while saving settings. Please try again.");
+      notify("Network error while saving settings.");
     } finally {
-      setBusyAction(false);
+      setSavingConfig(false);
     }
   };
 
-  const updateDraftWallet = (
-    id: string,
-    patch: Partial<ReceivingWalletAccount>,
-    autoSaveNow = false
-  ) => {
-    const nextCfg: GlobalAppConfig = {
-      ...configDraft,
-      receivingAccounts: (configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).map(
-        (acc) => (acc.id === id ? { ...acc, ...patch } : acc)
-      ),
-    };
-    setConfigDraft(nextCfg);
-    setHasUnsavedChanges(true);
-    if (autoSaveNow) {
-      void handleSaveAppConfig(nextCfg, "Wallet status saved to database!");
-    }
-  };
-
-  const moveDraftWallet = (index: number, direction: -1 | 1) => {
-    const list = [...(configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
-    const targetIdx = index + direction;
-    if (targetIdx < 0 || targetIdx >= list.length) return;
-    const tmp = list[index];
-    list[index] = list[targetIdx];
-    list[targetIdx] = tmp;
-    const nextCfg: GlobalAppConfig = {
-      ...configDraft,
-      receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
-    };
-    setConfigDraft(nextCfg);
-    void handleSaveAppConfig(nextCfg, "Receiving wallet priority order saved!");
-  };
-
-  const addDraftWallet = () => {
-    const list = [...(configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS)];
-    const nextNum = list.length + 1;
-    const nextCfg: GlobalAppConfig = {
-      ...configDraft,
-      receivingAccounts: [
-        ...list,
-        {
-          id: `recv-custom-${Date.now().toString(36)}`,
-          provider: "SadaPay",
-          accountName: configDraft.paymentReceiver.accountName || "",
-          accountNumber: configDraft.paymentReceiver.accountNumber || "",
-          ibanOrNote: `Auto-failover #${nextNum} · Raast / IBFT / Wallet`,
-          checkoutUrl: "",
-          dailyLimitPkr: 50000,
-          monthlyLimitPkr: 200000,
-          priority: nextNum,
-          enabled: true,
-        },
-      ],
-    };
-    setConfigDraft(nextCfg);
-    void handleSaveAppConfig(nextCfg, "New receiving account added & saved!");
-  };
-
-  const removeDraftWallet = (id: string) => {
-    const list = (configDraft.receivingAccounts || DEFAULT_RECEIVING_ACCOUNTS).filter(
-      (a) => a.id !== id
-    );
-    if (list.length === 0) {
-      notify("Keep at least one receiving account configured.");
-      return;
-    }
-    const nextCfg: GlobalAppConfig = {
-      ...configDraft,
-      receivingAccounts: list.map((item, i) => ({ ...item, priority: i + 1 })),
-    };
-    setConfigDraft(nextCfg);
-    void handleSaveAppConfig(nextCfg, "Receiving account removed & saved!");
-  };
-
-  const handleSubscriptionDecision = async (
-    id: string,
-    decision: "approved" | "rejected"
-  ) => {
-    setBusyAction(true);
+  const handleSaveUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingUser(true);
     try {
       const res = await fetch("/api/admin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "handle_subscription_request",
-          id,
-          decision,
+          action: "update_user",
+          id: editingUser.id,
+          name: editingUser.name,
+          department: editingUser.department,
+          role: editingUser.role,
+          plan: editingUser.plan,
+          customPageLimit: editingUser.customPageLimit,
         }),
       });
-      if (res.ok) {
-        notify(
-          decision === "approved"
-            ? "Verified NayaPay payment & activated Pro subscription!"
-            : "Marked payment request as rejected."
-        );
-        await Promise.all([fetchAdminData(), refreshState()]);
+      if (!res.ok) {
+        notify("Could not update user account.");
+        return;
       }
+      setEditingUser(null);
+      await loadAdminData();
+      notify("User account updated.");
+    } catch {
+      notify("Network error while updating user.");
     } finally {
-      setBusyAction(false);
+      setSavingUser(false);
     }
   };
 
-
-  const tables = adminData?.tables;
-  const totalUsers = tables?.users.length ?? 0;
-  const paidUsers =
-    tables?.users.filter((u) => u.plan && u.plan !== "free").length ?? 0;
-
-  const approvedRevenuePkr = useMemo(() => {
-    if (!tables) return 0;
-    return tables.subscriptionRequests
-      .filter((r) => r.status === "approved")
-      .reduce((acc, r) => acc + Number(r.amountPkr || 0), 0);
-  }, [tables]);
-
-  const approvedRevenueUsd = useMemo(() => {
-    if (!tables) return 0;
-    return tables.subscriptionRequests
-      .filter((r) => r.status === "approved")
-      .reduce((acc, r) => acc + Number(r.amountUsd || 0), 0);
-  }, [tables]);
-
-  const pendingReqCount =
-    tables?.subscriptionRequests.filter((r) => r.status === "pending").length ?? 0;
-
-  const totalDbRows = useMemo(() => {
-    if (!tables) return 0;
-    return (
-      tables.users.length +
-      tables.exams.length +
-      tables.questions.length +
-      tables.submissions.length +
-      tables.gradedAnswers.length +
-      tables.trainingSamples.length
-    );
-  }, [tables]);
-  const estDbMb = Number(((totalDbRows * 1.8) / 1024).toFixed(2)); // vs 512 MB Neon free allowance
-
-  const animUsers = useAnimatedNumber(totalUsers, 650, 0);
-  const animPaid = useAnimatedNumber(paidUsers, 650, 0);
-  const animPkr = useAnimatedNumber(approvedRevenuePkr, 750, 0);
-
-  const liveWalletsWithUsage: ReceivingWalletWithUsage[] = useMemo(() => {
-    const usageMap = new Map(
-      (adminData?.receivingWallets || []).map((w) => [w.id, w])
-    );
-    const list =
-      configDraft.receivingAccounts?.length > 0
-        ? configDraft.receivingAccounts
-        : DEFAULT_RECEIVING_ACCOUNTS;
-    return list.map((acc, idx) => {
-      const u = usageMap.get(acc.id);
-      const todayUsed = u?.receivedTodayPkr ?? 0;
-      const monthUsed = u?.receivedMonthPkr ?? 0;
-      const dLim = Math.max(1, Number(acc.dailyLimitPkr || 50000));
-      const mLim = Math.max(1, Number(acc.monthlyLimitPkr || 200000));
-      return {
-        ...acc,
-        priority: idx + 1,
-        receivedTodayPkr: todayUsed,
-        receivedMonthPkr: monthUsed,
-        remainingTodayPkr: Math.max(0, dLim - todayUsed),
-        remainingMonthPkr: Math.max(0, mLim - monthUsed),
-        limitReached: todayUsed >= dLim || monthUsed >= mLim,
-      };
-    });
-  }, [adminData?.receivingWallets, configDraft.receivingAccounts]);
-
-  const currentActiveWallet = useMemo(() => {
-    const samplePkr = Math.round(
-      (configDraft.plans.pro_monthly.priceUsd || 10) *
-        (configDraft.paymentReceiver.usdToPkrRate || 278)
-    );
-    return selectActiveReceivingWallet(liveWalletsWithUsage, samplePkr);
-  }, [
-    liveWalletsWithUsage,
-    configDraft.plans.pro_monthly.priceUsd,
-    configDraft.paymentReceiver.usdToPkrRate,
-  ]);
-
-  const filteredTableRows = useMemo(() => {
-    if (!tables) return [];
-    const list = tables[selectedTable] as Record<string, unknown>[];
-    const q = searchQuery.trim().toLowerCase();
+  const filteredUsers = useMemo(() => {
+    const list = data?.tables?.users || [];
+    const q = userSearch.trim().toLowerCase();
     if (!q) return list;
-    return list.filter((row) =>
-      Object.values(row).some((val) =>
-        String(val ?? "")
-          .toLowerCase()
-          .includes(q)
-      )
+    return list.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.department.toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q)
     );
-  }, [tables, selectedTable, searchQuery]);
+  }, [data, userSearch]);
 
   if (loading) {
     return (
-      <div className="py-16 flex items-center justify-center gap-2 text-sm font-semibold text-light-on-surface-variant">
-        <Loader2 className="w-4 h-4 animate-spin text-light-primary" />
-        <span>Loading Owner Control Center...</span>
+      <div className="flex items-center justify-center py-20 text-sm text-slate-500 gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+        <span>Verifying administrator permissions...</span>
       </div>
     );
   }
 
-  if (needsClaim) {
+  if (!authorized) {
     return (
-      <div
-        ref={containerRef}
-        className="max-w-md mx-auto my-10 bg-light-surface-container-lowest border border-light-outline-variant rounded-lg p-6 shadow-md flex flex-col gap-4"
-      >
-        <div className="flex items-center gap-2.5">
-          <span className="w-10 h-10 rounded-md bg-sidebar text-sky-300 flex items-center justify-center">
-            <KeyRound className="w-5 h-5" />
-          </span>
-          <div>
-            <h2 className="font-headline text-lg font-bold">Owner Control Center</h2>
-            <p className="text-xs text-light-on-surface-variant">
-              {zeroAdmins
-                ? "No owner account has been claimed yet. Enter the separate owner access code."
-                : "Enter your Owner Access Key to unlock database & app controls."}
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleClaimOwner} className="flex flex-col gap-3">
-            <input
-              type="password"
-              required
-              value={accessCode}
-              onChange={(e) => setAccessCode(e.target.value)}
-              placeholder="Enter Owner Access Key..."
-              className="px-3.5 py-2.5 rounded border border-light-outline-variant text-sm"
-            />
-          {claimError && (
-            <p className="text-xs text-light-error bg-red-50 border border-red-200 px-3 py-2 rounded">
-              {claimError}
-            </p>
-          )}
-          <button
-            type="submit"
-            disabled={busyAction}
-            className="w-full py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm"
-          >
-            {busyAction ? "Activating..." : "Activate Owner Access"}
-          </button>
-        </form>
-      </div>
-    );
-  }
-
-  return (
-    <div ref={containerRef} className="flex flex-col gap-6">
-      {/* Executive KPI Header */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <article
-          data-vintra-rise
-          className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
+      <div className="max-w-md mx-auto py-10">
+        <SectionCard
+          title="Restricted Administration"
+          description="Administrator privileges are required to view system health, users, and application settings."
         >
-          <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Registered Users</span>
-            <Users className="w-4 h-4 text-light-primary" />
-          </div>
-          <p className="font-headline text-3xl font-bold tabular-nums">{animUsers}</p>
-          <span className="text-[11px] text-light-emerald font-semibold">
-            {animPaid} Pro / School active
-          </span>
-        </article>
-
-        <article
-          data-vintra-rise
-          data-vintra-delay="60"
-          className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Payments Collected</span>
-            <Wallet className="w-4 h-4 text-light-emerald" />
-          </div>
-          <p className="font-headline text-2xl font-bold tabular-nums">
-            Rs. {Number(animPkr).toLocaleString()}
-          </p>
-          <span className="text-[11px] text-light-on-surface-variant truncate">
-            ${approvedRevenueUsd.toFixed(0)} · Active: {currentActiveWallet.provider} (
-            {currentActiveWallet.accountNumber})
-          </span>
-        </article>
-
-      </section>
-
-      {/* Sub-Navigation Bar */}
-      <div
-        data-vintra-rise
-        data-vintra-delay="120"
-        className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-3 shadow-sm flex flex-wrap items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab("requests")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
-              activeTab === "requests"
-                ? "bg-light-primary text-white"
-                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
-            }`}
-          >
-            <Wallet className="w-4 h-4" />
-            <span>Receiving Wallets &amp; Approvals</span>
-            {pendingReqCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-mono text-xs font-bold">
-                {pendingReqCount}
-              </span>
-            )}
-          </button>
-
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("database")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
-              activeTab === "database"
-                ? "bg-light-primary text-white"
-                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
-            }`}
-          >
-            <Database className="w-4 h-4" />
-            <span>Database Explorer &amp; Editor</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("settings")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
-              activeTab === "settings"
-                ? "bg-light-primary text-white"
-                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-            <span>Live App &amp; Pricing Settings</span>
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={fetchAdminData}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-light-outline-variant text-xs font-semibold hover:bg-light-surface-container-low"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>Refresh</span>
-        </button>
-      </div>
-
-      {/* TAB 1: Receiving Wallets Auto-Failover, Payment Approvals & Cost Ledger */}
-      {activeTab === "requests" && tables && (
-        <div className="flex flex-col gap-5">
-          {/* Revenue & Infrastructure Usage Ledger */}
-          <section
-            data-vintra-rise
-            className="bg-sidebar text-on-sidebar rounded-md p-5 border border-slate-800 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-4"
-          >
-            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
-              <span className="text-[11px] uppercase tracking-wider text-emerald-400 font-bold">
-                1. Active Receiving Wallet (Auto-Failover)
-              </span>
-              <p className="text-base font-bold text-white">
-                {currentActiveWallet.provider} · {currentActiveWallet.accountName}
-              </p>
-              <p className="text-sm font-mono text-sky-300 font-bold">
-                {currentActiveWallet.accountNumber}
-              </p>
-              <span className="text-[11px] text-sidebar-muted">
-                {liveWalletsWithUsage.filter((w) => w.enabled).length} wallets linked —
-                auto-shifts NayaPay → JazzCash → EasyPaisa when limits hit.
+          <form onSubmit={handleClaimOwner} className="flex flex-col gap-4">
+            <div className="flex items-center gap-2.5 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Only authorized platform administrators may access this area.
               </span>
             </div>
 
-            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
-              <span className="text-[11px] uppercase tracking-wider text-sky-400 font-bold">
-                2. Grading Model Cost
-              </span>
-              <p className="text-base font-bold text-white">
-                NVIDIA
-              </p>
-              <span className="text-[11px] text-sidebar-muted">
-                Check provider usage and limits in your NVIDIA account.
-              </span>
-            </div>
-
-            <div className="bg-sidebar-surface p-4 rounded border border-slate-700/80 flex flex-col gap-1">
-              <span className="text-[11px] uppercase tracking-wider text-amber-300 font-bold">
-                3. Database &amp; Scan Storage
-              </span>
-              <p className="text-base font-bold text-white">
-                {estDbMb} MB / 512 MB Free Tier
-              </p>
-              <span className="text-[11px] text-sidebar-muted">
-                {totalDbRows} database rows stored · $0.00 storage bill owed right now.
-              </span>
-            </div>
-          </section>
-
-          {/* Smart Multi-Wallet Receiving Pool & Daily/Monthly Limit Failover Manager */}
-          <section
-            data-vintra-rise
-            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-light-outline-variant pb-4">
-              <div className="flex flex-col gap-1 max-w-2xl">
-                <h3 className="font-headline text-base font-bold text-light-on-surface">
-                  Your Receiving Accounts &amp; Automatic Limit Failover
-                </h3>
-                <p className="text-xs text-light-on-surface-variant">
-                  Buyers can pay from{" "}
-                  <strong>
-                    EasyPaisa, JazzCash, NayaPay, SadaPay, Bank Account, Google Pay, or Card
-                  </strong>
-                  . Incoming money routes to Priority #1 first and{" "}
-                  <strong>automatically shifts to the next account</strong> as soon as daily or
-                  monthly PKR receiving limits are reached.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {hasUnsavedChanges && (
-                  <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
-                    Unsaved edits
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={addDraftWallet}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold disabled:opacity-60"
-                >
-                  <Plus className="w-4 h-4 text-light-primary" />
-                  <span>Add Receiving Account</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() =>
-                    handleSaveAppConfig(
-                      configDraft,
-                      "Receiving accounts, priorities & daily/monthly limits saved!"
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold shadow-xs disabled:opacity-60"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{busyAction ? "Saving..." : "Save Accounts & Limits"}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3">
-              {liveWalletsWithUsage.map((w, idx) => {
-                const isCurrentlyRouting = currentActiveWallet.id === w.id && w.enabled;
-                const dayPct = Math.min(
-                  100,
-                  Math.round((w.receivedTodayPkr / Math.max(1, w.dailyLimitPkr)) * 100)
-                );
-                const monthPct = Math.min(
-                  100,
-                  Math.round((w.receivedMonthPkr / Math.max(1, w.monthlyLimitPkr)) * 100)
-                );
-                return (
-                  <div
-                    key={w.id}
-                    className={`p-4 rounded-md border flex flex-col gap-3 ${
-                      isCurrentlyRouting
-                        ? "border-2 border-light-emerald bg-emerald-50/35"
-                        : !w.enabled
-                        ? "border-light-outline-variant bg-slate-50 opacity-75"
-                        : w.limitReached
-                        ? "border-amber-300 bg-amber-50/40"
-                        : "border-light-outline-variant bg-light-surface"
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-sidebar text-white font-mono text-[11px] font-bold">
-                          Priority #{idx + 1}
-                        </span>
-                        {isCurrentlyRouting ? (
-                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-light-emerald text-[11px] font-bold">
-                            ● ACTIVE RECEIVER RIGHT NOW
-                          </span>
-                        ) : !w.enabled ? (
-                          <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[11px] font-bold">
-                            PAUSED
-                          </span>
-                        ) : w.limitReached ? (
-                          <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
-                            ⚠ LIMIT REACHED → AUTO-SHIFTED TO NEXT
-                          </span>
-                        ) : (
-                          <span className="px-2.5 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-[11px] font-bold">
-                            ⟳ STANDBY FAILOVER
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <label className="inline-flex items-center gap-1.5 text-xs font-semibold mr-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={w.enabled}
-                            onChange={(e) =>
-                              updateDraftWallet(w.id, { enabled: e.target.checked }, true)
-                            }
-                          />
-                          <span>Enabled</span>
-                        </label>
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveDraftWallet(idx, -1)}
-                          title="Move Priority Up"
-                          className="p-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low disabled:opacity-40"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === liveWalletsWithUsage.length - 1}
-                          onClick={() => moveDraftWallet(idx, 1)}
-                          title="Move Priority Down"
-                          className="p-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low disabled:opacity-40"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeDraftWallet(w.id)}
-                          title="Remove Account"
-                          className="p-1.5 rounded border border-red-200 bg-white text-light-error hover:bg-red-50"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Account Editable Fields */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Wallet / Bank Provider
-                        <select
-                          value={w.provider}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, { provider: e.target.value }, true)
-                          }
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-bold"
-                        >
-                          <option value="NayaPay">NayaPay</option>
-                          <option value="JazzCash">JazzCash</option>
-                          <option value="EasyPaisa">EasyPaisa</option>
-                          <option value="SadaPay">SadaPay</option>
-                          <option value="Bank Account">Bank Account (IBAN/Raast)</option>
-                          <option value="Card / GPay">Card / Google Pay</option>
-                        </select>
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Account Title
-                        <input
-                          type="text"
-                          value={w.accountName}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, { accountName: e.target.value })
-                          }
-                          onBlur={() =>
-                            hasUnsavedChanges &&
-                            handleSaveAppConfig(configDraft, "Wallet changes saved!")
-                          }
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-semibold"
-                        />
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Number / IBAN
-                        <input
-                          type="text"
-                          value={w.accountNumber}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, { accountNumber: e.target.value })
-                          }
-                          onBlur={() =>
-                            hasUnsavedChanges &&
-                            handleSaveAppConfig(configDraft, "Wallet changes saved!")
-                          }
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono font-bold"
-                        />
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Daily Limit (PKR)
-                        <input
-                          type="number"
-                          min={1000}
-                          step={1000}
-                          value={w.dailyLimitPkr}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, {
-                              dailyLimitPkr: Number(e.target.value) || 50000,
-                            })
-                          }
-                          onBlur={() =>
-                            hasUnsavedChanges &&
-                            handleSaveAppConfig(configDraft, "Daily/Monthly limits saved!")
-                          }
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
-                        />
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Monthly Limit (PKR)
-                        <input
-                          type="number"
-                          min={1000}
-                          step={5000}
-                          value={w.monthlyLimitPkr}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, {
-                              monthlyLimitPkr: Number(e.target.value) || 200000,
-                            })
-                          }
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
-                        />
-                      </label>
-
-                      <label className="flex flex-col gap-1 text-[11px] font-semibold">
-                        Card/GPay Link (optional)
-                        <input
-                          type="text"
-                          value={w.checkoutUrl || ""}
-                          onChange={(e) =>
-                            updateDraftWallet(w.id, { checkoutUrl: e.target.value.trim() })
-                          }
-                          placeholder="https://buy.stripe..."
-                          className="px-2.5 py-1.5 rounded border border-light-outline-variant bg-white text-xs font-mono"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Live Daily & Monthly Usage Meters */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-light-on-surface-variant font-medium">
-                            Today Received
-                          </span>
-                          <span className="font-mono font-bold">
-                            Rs. {w.receivedTodayPkr.toLocaleString()} /{" "}
-                            {w.dailyLimitPkr.toLocaleString()} PKR
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              dayPct >= 100
-                                ? "bg-amber-500"
-                                : "bg-light-emerald"
-                            }`}
-                            style={{ width: `${Math.max(2, dayPct)}%` }}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-light-on-surface-variant font-medium">
-                            This Month Received
-                          </span>
-                          <span className="font-mono font-bold">
-                            Rs. {w.receivedMonthPkr.toLocaleString()} /{" "}
-                            {w.monthlyLimitPkr.toLocaleString()} PKR
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              monthPct >= 100
-                                ? "bg-amber-500"
-                                : "bg-light-primary"
-                            }`}
-                            style={{ width: `${Math.max(2, monthPct)}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Payment Verification Queue */}
-          <section
-            data-vintra-rise
-            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-4"
-          >
-            <h3 className="font-headline text-base font-bold">
-              Incoming Subscription Payments ({tables.subscriptionRequests.length})
-            </h3>
-            {tables.subscriptionRequests.length === 0 ? (
-              <p className="text-sm text-light-on-surface-variant py-6 text-center">
-                No subscription payments submitted yet. When a user pays via EasyPaisa,
-                JazzCash, NayaPay, SadaPay, Bank, or Card/GPay, their Transaction ID and
-                routed receiving wallet appear here for 1-click approval.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {tables.subscriptionRequests.map((req) => (
-                  <div
-                    key={req.id}
-                    className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="flex flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-sm">{req.userName}</span>
-                        <span className="text-xs font-mono text-light-on-surface-variant">
-                          ({req.userEmail})
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-[11px] font-bold uppercase">
-                          {req.requestedPlan}
-                        </span>
-                        {req.amountPkr > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-light-emerald font-mono text-[11px] font-bold">
-                            Rs. {req.amountPkr.toLocaleString()} (${req.amountUsd})
-                          </span>
-                        )}
-                        <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
-                          Auto-Renew: {req.autoRenewRequested === false ? "OFF" : "ON"}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-4 text-xs text-light-on-surface-variant">
-                        <span>
-                          <strong>Paid From ({req.paymentMethod || "Wallet"}):</strong>{" "}
-                          <code className="px-1.5 py-0.5 rounded bg-white border border-light-outline-variant font-bold text-light-on-surface">
-                            {req.transactionId || "—"}
-                          </code>
-                        </span>
-                        <span>
-                          <strong>Received In:</strong>{" "}
-                          <span className="font-semibold text-light-emerald">
-                            {req.receivingProvider || "NayaPay"} (
-                            {req.receivingAccountNumber || ""})
-                          </span>
-                        </span>
-                        {req.senderAccount && (
-                          <span>
-                            <strong>Sender:</strong> {req.senderAccount}
-                          </span>
-                        )}
-                        {req.organizationName && (
-                          <span>
-                            <strong>School:</strong> {req.organizationName}
-                          </span>
-                        )}
-                      </div>
-
-                      {req.notes && (
-                        <span className="text-xs text-light-on-surface-variant">
-                          Note: {req.notes}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {req.receiptUrl?.startsWith("/api/files/") && (
-                        <button
-                          type="button"
-                          onClick={() => setReceiptPreviewUrl(req.receiptUrl)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5 text-light-primary" />
-                          <span>View Receipt</span>
-                        </button>
-                      )}
-
-                      {req.status === "pending" ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => handleSubscriptionDecision(req.id, "approved")}
-                            className="px-3.5 py-1.5 rounded bg-light-emerald text-white text-xs font-semibold shadow-xs"
-                          >
-                            Verify Payment &amp; Activate Plan
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => handleSubscriptionDecision(req.id, "rejected")}
-                            className="px-3 py-1.5 rounded border border-red-200 text-light-error text-xs font-semibold"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      ) : (
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase ${
-                            req.status === "approved"
-                              ? "bg-emerald-100 text-light-emerald"
-                              : "bg-red-100 text-light-error"
-                          }`}
-                        >
-                          {req.status}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-
-      {/* TAB 3: Live Database Explorer & Direct Row Editor */}
-      {activeTab === "database" && tables && (
-        <section
-          data-vintra-rise
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md shadow-sm flex flex-col"
-        >
-          <div className="p-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(Object.keys(TABLE_LABELS) as DbTableName[]).map((tbl) => (
-                <button
-                  key={tbl}
-                  type="button"
-                  onClick={() => setSelectedTable(tbl)}
-                  className={`px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
-                    selectedTable === tbl
-                      ? "bg-sidebar text-white"
-                      : "bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container"
-                  }`}
-                >
-                  {TABLE_LABELS[tbl]} ({tables[tbl].length})
-                </button>
-              ))}
-            </div>
-
-            <div className="relative min-w-[230px]">
-              <Search className="w-3.5 h-3.5 text-light-outline absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Filter ${TABLE_LABELS[selectedTable]}...`}
-                className="w-full pl-8 pr-3 py-1.5 rounded border border-light-outline-variant text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            {filteredTableRows.length === 0 ? (
-              <div className="p-10 text-center text-sm text-light-on-surface-variant">
-                No records found in <strong>{TABLE_LABELS[selectedTable]}</strong>.
-              </div>
-            ) : (
-              <table className="w-full text-left border-collapse text-xs min-w-[760px]">
-                <thead className="bg-light-surface-container-low border-b border-light-outline-variant text-light-on-surface-variant">
-                  <tr>
-                    {Object.keys(filteredTableRows[0]).map((col) => (
-                      <th key={col} className="px-3.5 py-2.5 font-semibold">
-                        {col}
-                      </th>
-                    ))}
-                    <th className="px-3.5 py-2.5 font-semibold text-right">
-                      Direct Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-light-outline-variant">
-                  {filteredTableRows.map((row) => {
-                    const rowId = String(row.id || "");
-                    return (
-                      <tr key={rowId} className="hover:bg-light-surface-container-low">
-                        {Object.entries(row).map(([col, val]) => (
-                          <td
-                            key={col}
-                            className="px-3.5 py-2.5 max-w-[220px] truncate font-mono text-[11px]"
-                            title={String(val ?? "")}
-                          >
-                            {typeof val === "boolean"
-                              ? val
-                                ? "true"
-                                : "false"
-                              : String(val ?? "—")}
-                          </td>
-                        ))}
-                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {selectedTable !== "subscriptionRequests" &&
-                              selectedTable !== "trainingSamples" && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditingRow({
-                                      table: selectedTable,
-                                      data: { ...row, resetUsage: false },
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-primary/10 text-light-primary hover:bg-light-primary hover:text-white font-semibold transition-colors"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                  <span>Edit</span>
-                                </button>
-                              )}
-                            <button
-                              type="button"
-                              disabled={busyAction}
-                              onClick={() => handleDeleteRow(selectedTable, rowId)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-50 text-light-error hover:bg-light-error hover:text-white font-semibold transition-colors"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* TAB 4: Live App, NayaPay Receiver & Pricing Settings */}
-      {activeTab === "settings" && (
-        <form
-          data-vintra-rise
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSaveAppConfig();
-          }}
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-light-outline-variant pb-4">
             <div>
-              <h3 className="font-headline text-lg font-bold text-light-on-surface">
-                Live Application, NayaPay &amp; Subscription Controls
-              </h3>
-              <p className="text-xs text-light-on-surface-variant">
-                Changes saved here apply immediately across the live app without
-                redeploying.
-              </p>
+              <label
+                htmlFor="admin-access-code"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Administrator Access Key
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  id="admin-access-code"
+                  type="password"
+                  value={accessCode}
+                  onChange={(e) => setAccessCode(e.target.value)}
+                  placeholder="Enter access key"
+                  autoComplete="off"
+                  className="w-full pl-9 pr-3 py-2 rounded-md border border-slate-300 text-sm text-slate-900 focus:border-indigo-500"
+                />
+              </div>
             </div>
+
+            {claimError && (
+              <p className="text-xs font-medium text-rose-600">{claimError}</p>
+            )}
+
             <button
               type="submit"
-              disabled={busyAction}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs sm:text-sm font-semibold shadow-sm"
+              disabled={claiming || !accessCode.trim()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
             >
-              <Save className="w-4 h-4" />
-              <span>{busyAction ? "Saving..." : "Save Live Settings"}</span>
+              {claiming ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Shield className="w-4 h-4" />
+              )}
+              <span>Verify Administrator Access</span>
             </button>
+          </form>
+        </SectionCard>
+      </div>
+    );
+  }
+
+  const usersList = data?.tables?.users || [];
+  const examsList = data?.tables?.exams || [];
+  const submissionsList = data?.tables?.submissions || [];
+  const pendingCount = submissionsList.filter(
+    (s) => s.status === "needs_review"
+  ).length;
+
+  const tabs: {
+    id: AdminSectionTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[] = [
+    { id: "overview", label: "System Overview", icon: Activity },
+    { id: "users", label: "User Management", icon: Users },
+    { id: "health", label: "Service Health", icon: Server },
+    { id: "settings", label: "Application Settings", icon: Settings },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="Restricted Area"
+        title="Administration"
+        description="Monitor platform health, manage educator accounts, and configure global workspace settings."
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              void loadAdminData();
+              void checkServiceHealth();
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+        }
+      />
+
+      {/* Section Tabs */}
+      <div
+        role="tablist"
+        aria-label="Administration sections"
+        className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3"
+      >
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-sm font-semibold transition-colors ${
+                active
+                  ? "bg-indigo-600 text-white shadow-saas-sm"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. System Overview */}
+      {activeTab === "overview" && (
+        <div className="flex flex-col gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              label="Registered Accounts"
+              value={usersList.length}
+              icon={Users}
+              tone="blue"
+              subtext={`${usersList.filter((u) => u.role === "admin").length} admin · ${usersList.filter((u) => u.role !== "admin").length} educator`}
+            />
+            <StatCard
+              label="Total Exams"
+              value={examsList.length}
+              icon={FileText}
+              tone="indigo"
+              subtext="Across all teacher workspaces"
+            />
+            <StatCard
+              label="Graded Submissions"
+              value={submissionsList.length}
+              icon={ClipboardCheck}
+              tone="emerald"
+              subtext={`${pendingCount} currently in review queue`}
+            />
+            <StatCard
+              label="Service Status"
+              value={healthStatus?.available ? "Healthy" : "Check"}
+              icon={Server}
+              tone={healthStatus?.available ? "emerald" : "amber"}
+              subtext={
+                healthStatus
+                  ? `Verified ${healthStatus.checkedAt} (${healthStatus.latencyMs}ms)`
+                  : "Checking..."
+              }
+            />
           </div>
 
-          {/* Exchange Rate & Multi-Wallet Pool Shortcut */}
-          <div className="p-4 rounded-md border border-emerald-200 bg-emerald-50/40 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-col gap-0.5">
-              <span className="text-xs font-bold text-light-on-surface">
-                Active Receiving Pool: {liveWalletsWithUsage.map((w) => w.provider).join(" → ")}
-              </span>
-              <span className="text-[11px] text-light-on-surface-variant">
-                Currently routing incoming payments to{" "}
-                <strong>
-                  {currentActiveWallet.provider} ({currentActiveWallet.accountNumber} ·{" "}
-                  {currentActiveWallet.accountName})
-                </strong>
-                . Add or reorder wallets anytime under{" "}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("requests")}
-                  className="text-light-primary font-bold underline"
-                >
-                  Receiving Wallets &amp; Approvals
-                </button>
-                .
-              </span>
+          <SectionCard
+            title="Platform Architecture"
+            description="Current production services active in ExamVision AI."
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200/80">
+                <p className="font-semibold text-slate-900">AI Grading Engine</p>
+                <p className="text-xs text-slate-600 mt-1">
+                  LLM-only evaluation via NVIDIA NIM API with evidence grounding, rubric version pins, and human review routing.
+                </p>
+              </div>
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200/80">
+                <p className="font-semibold text-slate-900">Data &amp; Document Isolation</p>
+                <p className="text-xs text-slate-600 mt-1">
+                  Neon PostgreSQL database with owner-scoped queries and private Vercel Blob storage for all uploaded papers.
+                </p>
+              </div>
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200/80">
+                <p className="font-semibold text-slate-900">Scheduled Maintenance</p>
+                <p className="text-xs text-slate-600 mt-1">
+                  Private daily Vercel Schedule automatically purges expired authentication sessions, OTP tokens, and rate-limit buckets.
+                </p>
+              </div>
             </div>
+          </SectionCard>
+        </div>
+      )}
 
-            <div className="flex items-center gap-2">
-              <label className="text-xs font-semibold">USD → PKR Exchange Rate:</label>
+      {/* 2. User Management */}
+      {activeTab === "users" && (
+        <SectionCard
+          title="Educator & Administrator Accounts"
+          description="Sensitive identifiers are masked. Role changes take effect on the user's next request."
+          headerRight={
+            <div className="relative w-60 max-w-full">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="number"
-                min={1}
-                value={configDraft.paymentReceiver.usdToPkrRate}
-                onChange={(e) =>
-                  setConfigDraft((prev) => ({
-                    ...prev,
-                    paymentReceiver: {
-                      ...prev.paymentReceiver,
-                      usdToPkrRate: Number(e.target.value) || 278,
-                    },
-                  }))
-                }
-                className="w-24 px-3 py-1.5 rounded border border-light-outline-variant text-sm bg-white font-mono font-bold"
+                type="search"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="Search name, dept, role..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-200 text-xs text-slate-900"
               />
             </div>
+          }
+          bodyClassName="p-0"
+        >
+          {filteredUsers.length === 0 ? (
+            <EmptyState
+              icon={Users}
+              title="No matching accounts"
+              description="Try adjusting your search query."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4">Name</th>
+                    <th className="py-3 px-4">Email (Masked)</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Department</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredUsers.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-semibold text-slate-900">
+                        {u.name}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600">
+                        {maskEmail(u.email)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusBadge tone={u.role === "admin" ? "indigo" : "slate"}>
+                          {u.role === "admin" ? "Admin" : "Teacher"}
+                        </StatusBadge>
+                      </td>
+                      <td className="py-3 px-4 text-slate-600">
+                        {u.department || "—"}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setEditingUser({ ...u })}
+                          className="px-3 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                        >
+                          Edit
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SectionCard>
+      )}
+
+      {/* 3. Service Health */}
+      {activeTab === "health" && (
+        <SectionCard
+          title="Live Service Health"
+          description="Read-only health checks verifying database schema, private storage bindings, and security configuration."
+          headerRight={
+            <button
+              type="button"
+              disabled={checkingHealth}
+              onClick={checkServiceHealth}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? "animate-spin" : ""}`} />
+              <span>Run Check</span>
+            </button>
+          }
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Database className="w-5 h-5 text-indigo-600 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Neon PostgreSQL &amp; Schema Contract
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Verified via /api/health schema object check
+                  </p>
+                </div>
+              </div>
+              <StatusBadge tone={healthStatus?.available ? "emerald" : "rose"}>
+                {healthStatus?.available ? "Operational" : "Issue"}
+              </StatusBadge>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <Lock className="w-5 h-5 text-emerald-600 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Private Vercel Blob &amp; Secrets
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    OIDC private storage binding and signing keys verified
+                  </p>
+                </div>
+              </div>
+              <StatusBadge tone={healthStatus?.available ? "emerald" : "amber"}>
+                {healthStatus?.available ? "Verified" : "Pending"}
+              </StatusBadge>
+            </div>
           </div>
 
-          {/* Global Switches, Announcement Banner & Optional Google Client ID */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">
-                Global Top Announcement Banner (optional)
+          {healthStatus && (
+            <div className="mt-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Last checked at {healthStatus.checkedAt} · Response latency{" "}
+                <strong className="font-mono">{healthStatus.latencyMs}ms</strong>
+              </span>
+              {healthStatus.error && (
+                <span className="text-rose-600 font-semibold">{healthStatus.error}</span>
+              )}
+            </div>
+          )}
+        </SectionCard>
+      )}
+
+      {/* 4. Application Settings (No Wallets / Payments / Pricing / Raw DB) */}
+      {activeTab === "settings" && (
+        <SectionCard
+          title="Application Settings"
+          description="Global workspace banner and operational settings. Legacy payment, wallet, and model-training controls are disabled."
+        >
+          <form onSubmit={handleSaveSettings} className="flex flex-col gap-5 max-w-2xl">
+            <div>
+              <label
+                htmlFor="announcement-banner"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Workspace Announcement Banner
               </label>
               <input
+                id="announcement-banner"
                 type="text"
-                value={configDraft.announcementBanner}
+                value={configDraft.announcementBanner || ""}
                 onChange={(e) =>
                   setConfigDraft((prev) => ({
                     ...prev,
                     announcementBanner: e.target.value,
                   }))
                 }
-                placeholder="e.g. Exam Season Offer: 34% off Annual Pro!"
-                className="px-3 py-2 rounded border border-light-outline-variant text-sm"
+                placeholder="Optional notice displayed at the top of teacher workspaces"
+                className="w-full px-3.5 py-2 rounded-md border border-slate-300 text-sm text-slate-900"
               />
             </div>
 
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-semibold">
-                Google OAuth Client ID (optional — enables 1-tap Google popup)
-              </label>
+            <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-slate-200 bg-slate-50/70">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">
+                  Maintenance Mode
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Temporarily display a maintenance notice for non-admin sessions.
+                </p>
+              </div>
               <input
-                type="text"
-                value={configDraft.googleClientId || ""}
+                type="checkbox"
+                aria-label="Enable maintenance mode"
+                checked={Boolean(configDraft.maintenanceMode)}
                 onChange={(e) =>
                   setConfigDraft((prev) => ({
                     ...prev,
-                    googleClientId: e.target.value.trim(),
+                    maintenanceMode: e.target.checked,
                   }))
                 }
-                placeholder="xxxx.apps.googleusercontent.com"
-                className="px-3 py-2 rounded border border-light-outline-variant text-xs font-mono"
+                className="w-4 h-4 accent-indigo-600 rounded"
               />
             </div>
 
-            <div className="flex flex-col justify-center gap-2 bg-light-surface-container-low p-3 rounded border border-light-outline-variant">
-              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={configDraft.signupsEnabled}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      signupsEnabled: e.target.checked,
-                    }))
-                  }
-                />
-                <span>Allow New User Sign-Ups</span>
-              </label>
-              <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={configDraft.maintenanceMode}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      maintenanceMode: e.target.checked,
-                    }))
-                  }
-                />
-                <span>Maintenance Mode Banner</span>
-              </label>
-            </div>
-          </div>
-
-          {/* Plan Prices & Page Limits */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
-              <h4 className="text-sm font-bold">Free Starter</h4>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Daily Free Page Limit</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={configDraft.plans.free.dailyPageLimit}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        free: {
-                          ...prev.plans.free,
-                          dailyPageLimit: Number(e.target.value) || 10,
-                        },
-                      },
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
-              <h4 className="text-sm font-bold">Educator Pro (Monthly)</h4>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Monthly Price ($ USD)</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={configDraft.plans.pro_monthly.priceUsd}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        pro_monthly: {
-                          ...prev.plans.pro_monthly,
-                          priceUsd: Number(e.target.value) || 10,
-                        },
-                      },
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Monthly Page Limit</label>
-                <input
-                  type="number"
-                  min={10}
-                  value={configDraft.plans.pro_monthly.monthlyPageLimit}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        pro_monthly: {
-                          ...prev.plans.pro_monthly,
-                          monthlyPageLimit: Number(e.target.value) || 1200,
-                        },
-                      },
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
-              <h4 className="text-sm font-bold">Educator Pro (Yearly)</h4>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Annual Price ($ USD)</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={configDraft.plans.pro_yearly.priceUsd}
-                  onChange={(e) => {
-                    const yr = Number(e.target.value) || 79;
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        pro_yearly: {
-                          ...prev.plans.pro_yearly,
-                          priceUsd: yr,
-                          monthlyEquivalentUsd: Number((yr / 12).toFixed(2)),
-                        },
-                      },
-                    }));
-                  }}
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Monthly Page Limit</label>
-                <input
-                  type="number"
-                  min={10}
-                  value={configDraft.plans.pro_yearly.monthlyPageLimit}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        pro_yearly: {
-                          ...prev.plans.pro_yearly,
-                          monthlyPageLimit: Number(e.target.value) || 1500,
-                        },
-                      },
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 rounded border border-light-outline-variant bg-light-surface flex flex-col gap-3">
-              <h4 className="text-sm font-bold">School &amp; Organization</h4>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-semibold">$/Mo</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={configDraft.plans.organization.priceUsd}
-                    onChange={(e) =>
-                      setConfigDraft((prev) => ({
-                        ...prev,
-                        plans: {
-                          ...prev.plans,
-                          organization: {
-                            ...prev.plans.organization,
-                            priceUsd: Number(e.target.value) || 29,
-                          },
-                        },
-                      }))
-                    }
-                    className="px-2 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-[11px] font-semibold">$/Yr</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={configDraft.plans.organization.yearlyPriceUsd}
-                    onChange={(e) =>
-                      setConfigDraft((prev) => ({
-                        ...prev,
-                        plans: {
-                          ...prev.plans,
-                          organization: {
-                            ...prev.plans.organization,
-                            yearlyPriceUsd: Number(e.target.value) || 279,
-                          },
-                        },
-                      }))
-                    }
-                    className="px-2 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                  />
-                </div>
-              </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold">Shared Monthly Pages</label>
-                <input
-                  type="number"
-                  min={100}
-                  value={configDraft.plans.organization.monthlyPageLimit}
-                  onChange={(e) =>
-                    setConfigDraft((prev) => ({
-                      ...prev,
-                      plans: {
-                        ...prev.plans,
-                        organization: {
-                          ...prev.plans.organization,
-                          monthlyPageLimit: Number(e.target.value) || 6000,
-                        },
-                      },
-                    }))
-                  }
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-sm font-mono"
-                />
-              </div>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {/* Receipt Image Preview Modal */}
-      {receiptPreviewUrl && (
-        <div
-          onClick={() => setReceiptPreviewUrl(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-lg p-4 max-w-lg w-full flex flex-col gap-3 shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold">NayaPay Payment Receipt</span>
+            <div>
               <button
-                type="button"
-                onClick={() => setReceiptPreviewUrl(null)}
-                className="p-1 rounded hover:bg-light-surface-container-low"
+                type="submit"
+                disabled={savingConfig}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors shadow-saas-sm"
               >
-                <X className="w-5 h-5" />
+                {savingConfig ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                <span>Save Settings</span>
               </button>
             </div>
-            <img
-              src={receiptPreviewUrl}
-              alt="Payment Receipt"
-              className="max-h-[72vh] w-full object-contain rounded border border-light-outline-variant"
-            />
-          </div>
-        </div>
+          </form>
+        </SectionCard>
       )}
 
-      {/* Direct Row Edit Modal */}
-      {editingRow && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div
-            ref={editModalRef}
-            className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-lg w-full p-6 flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-headline text-lg font-bold">
-                Modify {TABLE_LABELS[editingRow.table]} Record
+      {/* Edit User Modal */}
+      {editingUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit user account"
+        >
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="font-headline text-base font-semibold text-slate-900">
+                Edit User Account
               </h3>
               <button
                 type="button"
-                onClick={() => setEditingRow(null)}
-                className="p-1 rounded hover:bg-light-surface-container-low"
+                onClick={() => setEditingUser(null)}
+                aria-label="Close modal"
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditedRow} className="flex flex-col gap-3">
-              {editingRow.table === "users" && (
-                <>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Full Name
-                    <input
-                      type="text"
-                      value={String(editingRow.data.name || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev ? { ...prev, data: { ...prev.data, name: e.target.value } } : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    School / Department
-                    <input
-                      type="text"
-                      value={String(editingRow.data.department || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? { ...prev, data: { ...prev.data, department: e.target.value } }
-                            : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Role
-                      <select
-                        value={String(editingRow.data.role || "teacher")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev ? { ...prev, data: { ...prev.data, role: e.target.value } } : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                      >
-                        <option value="teacher">teacher</option>
-                        <option value="admin">admin (Owner)</option>
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Subscription Plan
-                      <select
-                        value={String(editingRow.data.plan || "free")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  data: {
-                                    ...prev.data,
-                                    plan: e.target.value as SubscriptionPlanId,
-                                  },
-                                }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                      >
-                        <option value="free">Free Starter (10/day)</option>
-                        <option value="pro_monthly">Educator Pro ($10/mo)</option>
-                        <option value="pro_yearly">Educator Pro Annual ($79/yr)</option>
-                        <option value="organization">School &amp; Organization ($29/mo)</option>
-                      </select>
-                    </label>
-                  </div>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Custom Page Quota Override (leave empty for plan default)
-                    <input
-                      type="number"
-                      min={0}
-                      value={
-                        editingRow.data.customPageLimit === null ||
-                        editingRow.data.customPageLimit === undefined
-                          ? ""
-                          : String(editingRow.data.customPageLimit)
-                      }
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                data: { ...prev.data, customPageLimit: e.target.value },
-                              }
-                            : null
-                        )
-                      }
-                      placeholder="Default plan quota"
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold pt-1">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editingRow.data.autoRenew)}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                data: { ...prev.data, autoRenew: e.target.checked },
-                              }
-                            : null
-                        )
-                      }
-                    />
-                    <span>Auto-Renewal Enabled for Paid Subscription</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold pt-1">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editingRow.data.resetUsage)}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                data: { ...prev.data, resetUsage: e.target.checked },
-                              }
-                            : null
-                        )
-                      }
-                    />
-                    <span>Reset today&apos;s and this month&apos;s used page counters to 0</span>
-                  </label>
-                </>
-              )}
+            <form onSubmit={handleSaveUser} className="p-5 flex flex-col gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Name
+                </label>
+                <input
+                  type="text"
+                  value={editingUser.name}
+                  onChange={(e) =>
+                    setEditingUser({ ...editingUser, name: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm"
+                />
+              </div>
 
-              {editingRow.table === "exams" && (
-                <>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Exam Title
-                    <input
-                      type="text"
-                      value={String(editingRow.data.title || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev ? { ...prev, data: { ...prev.data, title: e.target.value } } : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Subject
-                      <input
-                        type="text"
-                        value={String(editingRow.data.subject || "")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? { ...prev, data: { ...prev.data, subject: e.target.value } }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Total Marks
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={String(editingRow.data.totalMarks || 0)}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  data: { ...prev.data, totalMarks: Number(e.target.value) },
-                                }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
-                      />
-                    </label>
-                  </div>
-                </>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Department
+                </label>
+                <input
+                  type="text"
+                  value={editingUser.department}
+                  onChange={(e) =>
+                    setEditingUser({ ...editingUser, department: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm"
+                />
+              </div>
 
-              {editingRow.table === "questions" && (
-                <>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Question Prompt
-                    <textarea
-                      rows={3}
-                      value={String(editingRow.data.prompt || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? { ...prev, data: { ...prev.data, prompt: e.target.value } }
-                            : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Reference Answer
-                    <input
-                      type="text"
-                      value={String(editingRow.data.referenceAnswer || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                data: { ...prev.data, referenceAnswer: e.target.value },
-                              }
-                            : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                </>
-              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Role
+                </label>
+                <select
+                  value={editingUser.role}
+                  onChange={(e) =>
+                    setEditingUser({ ...editingUser, role: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-md border border-slate-300 text-sm bg-white"
+                >
+                  <option value="teacher">Teacher</option>
+                  <option value="admin">Administrator</option>
+                </select>
+              </div>
 
-              {editingRow.table === "submissions" && (
-                <>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Student Name
-                      <input
-                        type="text"
-                        value={String(editingRow.data.studentName || "")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  data: { ...prev.data, studentName: e.target.value },
-                                }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Roll Number
-                      <input
-                        type="text"
-                        value={String(editingRow.data.studentRollNo || "")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  data: { ...prev.data, studentRollNo: e.target.value },
-                                }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
-                      />
-                    </label>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Awarded Total Marks
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={String(editingRow.data.totalMarks || 0)}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  data: { ...prev.data, totalMarks: Number(e.target.value) },
-                                }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-semibold">
-                      Status
-                      <select
-                        value={String(editingRow.data.status || "needs_review")}
-                        onChange={(e) =>
-                          setEditingRow((prev) =>
-                            prev
-                              ? { ...prev, data: { ...prev.data, status: e.target.value } }
-                              : null
-                          )
-                        }
-                        className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                      >
-                        <option value="needs_review">needs_review</option>
-                        <option value="auto_verified">auto_verified</option>
-                        <option value="teacher_approved">teacher_approved</option>
-                      </select>
-                    </label>
-                  </div>
-                </>
-              )}
-
-              {editingRow.table === "gradedAnswers" && (
-                <>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Extracted Student Answer
-                    <textarea
-                      rows={3}
-                      value={String(editingRow.data.ocrText || "")}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? { ...prev, data: { ...prev.data, ocrText: e.target.value } }
-                            : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm"
-                    />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs font-semibold">
-                    Awarded Marks
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={String(editingRow.data.awardedMarks || 0)}
-                      onChange={(e) =>
-                        setEditingRow((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                data: { ...prev.data, awardedMarks: Number(e.target.value) },
-                              }
-                            : null
-                        )
-                      }
-                      className="px-3 py-2 rounded border border-light-outline-variant text-sm font-mono"
-                    />
-                  </label>
-                </>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-light-outline-variant">
+              <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingRow(null)}
-                  className="px-4 py-2 rounded border border-light-outline-variant text-xs font-semibold"
+                  onClick={() => setEditingUser(null)}
+                  className="px-3.5 py-2 rounded-md border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={busyAction}
-                  className="px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs font-semibold shadow-sm"
+                  disabled={savingUser}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold"
                 >
-                  {busyAction ? "Saving..." : "Save to Database"}
+                  {savingUser ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save Changes</span>
                 </button>
               </div>
             </form>

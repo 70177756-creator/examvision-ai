@@ -1285,11 +1285,11 @@ export function LiveScannerView() {
             </div>
             <button
               type="button"
-              onClick={() => setActiveSection("pricing")}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-primary text-white hover:bg-light-primary-container font-semibold text-xs shadow-xs"
+              onClick={() => setActiveSection("settings")}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-blue-600 text-white hover:bg-blue-700 font-semibold text-xs shadow-sm"
             >
               <CreditCard className="w-3.5 h-3.5" />
-              <span>Upgrade Plan ($10/mo)</span>
+              <span>View Account Settings</span>
             </button>
             {cameraActive && cameraDevices.length > 1 && (
               <select
@@ -1375,11 +1375,11 @@ export function LiveScannerView() {
             {quota && currentUser?.role !== "admin" && (
               <button
                 type="button"
-                onClick={() => setActiveSection("pricing")}
-                className="px-2.5 py-1 rounded-full bg-light-secondary-container text-light-primary font-mono text-[11px] font-bold tabular-nums hover:opacity-90"
+                onClick={() => setActiveSection("settings")}
+                className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/80 font-mono text-[11px] font-semibold tabular-nums hover:bg-indigo-100"
                 title="Remaining page scan quota"
               >
-                {quota.remaining}/{quota.limit} left
+                {quota.remaining}/{quota.limit} scans left
               </button>
             )}
           </div>

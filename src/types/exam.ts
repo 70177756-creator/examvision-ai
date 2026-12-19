@@ -126,6 +126,8 @@ export type NavSection =
   | "live-scanner"
   | "grading-review"
   | "analytics"
+  | "settings"
+  | "help"
   | "pricing"
   | "owner-admin";
 

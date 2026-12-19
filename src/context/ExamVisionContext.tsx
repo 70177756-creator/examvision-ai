@@ -87,7 +87,8 @@ const VALID_NAV_SECTIONS: NavSection[] = [
   "live-scanner",
   "grading-review",
   "analytics",
-  "pricing",
+  "settings",
+  "help",
   "owner-admin",
 ];
 
@@ -95,6 +96,7 @@ function resolveSectionFromLocation(): NavSection {
   if (typeof window === "undefined") return "dashboard";
   if (window.location.pathname === "/admin") return "owner-admin";
   const tab = new URLSearchParams(window.location.search).get("tab") as NavSection | null;
+  if (tab === "pricing") return "settings";
   if (tab && VALID_NAV_SECTIONS.includes(tab)) return tab;
   return "dashboard";
 }
