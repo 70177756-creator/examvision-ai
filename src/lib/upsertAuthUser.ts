@@ -5,7 +5,7 @@ import { getDbConnection } from "@/db";
 import { users } from "@/db/schema";
 import { AuthUser } from "@/lib/auth";
 import { getInMemoryStore } from "@/lib/inMemoryStore";
-import { resolveInitialUserRole } from "@/lib/quotaAndSettings";
+import { getGlobalAppConfig, resolveInitialUserRole } from "@/lib/quotaAndSettings";
 
 /**
  * Finds an existing teacher account by email or creates a verified account
@@ -38,6 +38,7 @@ export async function findOrCreateVerifiedUser(params: {
         department: existing.department,
       };
     }
+    if (!(await getGlobalAppConfig()).signupsEnabled) throw new Error("Registration disabled");
     const role = await resolveInitialUserRole(email);
     const id = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const randomPwHash = await bcrypt.hash(crypto.randomUUID(), 10);
@@ -63,6 +64,7 @@ export async function findOrCreateVerifiedUser(params: {
     };
   }
 
+  if (!(await getGlobalAppConfig()).signupsEnabled) throw new Error("Registration disabled");
   const role = await resolveInitialUserRole(email);
   const id = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const randomPwHash = await bcrypt.hash(crypto.randomUUID(), 10);

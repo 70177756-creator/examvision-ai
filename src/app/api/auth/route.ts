@@ -1,3 +1,4 @@
+import { guarded, clientKey, limit } from "@/lib/security";
 import bcrypt from "bcryptjs";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { eq, sql } from "drizzle-orm";
@@ -7,6 +8,7 @@ import { users } from "@/db/schema";
 import { getInMemoryStore } from "@/lib/inMemoryStore";
 import {
   AuthUser,
+  revokeSession,
   getCurrentSessionUser,
   SESSION_COOKIE_NAME,
   signSessionToken,
@@ -32,10 +34,7 @@ function withSessionCookie(res: NextResponse, token: string): NextResponse {
 }
 
 function resolveRequestOrigin(req: NextRequest): string {
-  const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
-  const host =
-    req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
-  return `${proto}://${host}`.replace(/\/+$/, "");
+  return req.nextUrl.origin;
 }
 
 async function detectAuthCapabilities(origin: string): Promise<{
@@ -102,7 +101,7 @@ async function detectAuthCapabilities(origin: string): Promise<{
   };
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const origin = resolveRequestOrigin(req);
   const [user, capabilities] = await Promise.all([
     getCurrentSessionUser(),
@@ -120,7 +119,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const action = body.action as
     | "login"
@@ -133,9 +132,15 @@ export async function POST(req: NextRequest) {
 
   if (action === "logout") {
     const res = NextResponse.json({ ok: true });
+    await revokeSession(req.cookies.get(SESSION_COOKIE_NAME)?.value);
     res.cookies.delete(SESSION_COOKIE_NAME);
     return res;
   }
+
+  const kind = action === "send_verification_code" ? "OTP_SEND" :
+    ["login_otp", "register", "google_email_verify"].includes(action) ? "OTP_VERIFY" : "LOGIN";
+  await limit(kind, clientKey(req));
+  if (kind !== "LOGIN") await limit(kind, "email:" + String(body.email || "").trim().toLowerCase());
 
   // 1. Google Identity Services (GIS) Cryptographic ID Token Verification
   if (action === "google_id_token") {
@@ -155,30 +160,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let payload;
     try {
-      const { payload } = await jwtVerify(credential, GOOGLE_JWKS, {
+      ({ payload } = await jwtVerify(credential, GOOGLE_JWKS, {
         issuer: ["https://accounts.google.com", "accounts.google.com"],
         audience: clientId,
-      });
+      }));
       const email = String(payload.email || "").trim().toLowerCase();
-      if (!email || payload.email_verified === false) {
+      if (!email || payload.email_verified !== true) {
         return NextResponse.json(
           { error: "Your Google account email is not verified." },
           { status: 400 }
         );
       }
-      const authUser = await findOrCreateVerifiedUser({
-        email,
-        name: String(payload.name || ""),
-      });
-      const token = await signSessionToken(authUser);
-      return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
     } catch {
       return NextResponse.json(
         { error: "Google sign-in token expired or invalid. Please try again." },
         { status: 401 }
       );
     }
+    const authUser = await findOrCreateVerifiedUser({
+      email: String(payload.email).trim().toLowerCase(),
+      name: String(payload.name || ""),
+    });
+    const token = await signSessionToken(authUser);
+    return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
   }
 
   const { db } = await getDbConnection();
@@ -192,7 +198,7 @@ export async function POST(req: NextRequest) {
     }
     const otpCheck = await verifyEmailOtpCode(
       domainCheck.normalizedEmail,
-      String(body.otp || "")
+      String(body.otp || ""),req.nextUrl.origin
     );
     if (!otpCheck.ok) {
       return NextResponse.json({ error: otpCheck.error }, { status: 400 });
@@ -265,14 +271,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const sent = await sendEmailVerificationOtp(cleanEmail);
+    const sent = await sendEmailVerificationOtp(cleanEmail,req.nextUrl.origin);
     if (!sent.ok) {
       return NextResponse.json(
         {
           error: sent.error || "Could not send verification code.",
           cooldownSeconds: sent.cooldownSeconds,
         },
-        { status: 400 }
+        sent.cooldownSeconds ? { status: 429, headers: { "Retry-After": String(sent.cooldownSeconds) } } : { status: 400 }
       );
     }
 
@@ -307,7 +313,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const otpCheck = await verifyEmailOtpCode(cleanEmail, String(body.otp || ""));
+    const otpCheck = await verifyEmailOtpCode(cleanEmail, String(body.otp || ""),req.nextUrl.origin);
     if (!otpCheck.ok) {
       return NextResponse.json({ error: otpCheck.error }, { status: 400 });
     }
@@ -350,7 +356,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const otpCheck = await verifyEmailOtpCode(email, otp);
+    const otpCheck = await verifyEmailOtpCode(email, otp,req.nextUrl.origin);
     if (!otpCheck.ok) {
       return NextResponse.json({ error: otpCheck.error }, { status: 400 });
     }
@@ -431,3 +437,6 @@ export async function POST(req: NextRequest) {
   const token = await signSessionToken(authUser);
   return withSessionCookie(NextResponse.json({ ok: true, user: authUser }), token);
 }
+
+export const GET = guarded(handleGET);
+export const POST = guarded(handlePOST);

@@ -1,4 +1,4 @@
-import { count, eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { getDbConnection } from "@/db";
 import { appSettings, subscriptionRequests, users } from "@/db/schema";
 import {
@@ -16,6 +16,8 @@ import {
 export { selectActiveReceivingWallet };
 import { getInMemoryStore } from "@/lib/inMemoryStore";
 
+import { RequestError } from "@/lib/security";
+
 const SETTINGS_KEY = "global_config";
 
 export async function getGlobalAppConfig(): Promise<GlobalAppConfig> {
@@ -23,57 +25,49 @@ export async function getGlobalAppConfig(): Promise<GlobalAppConfig> {
   if (!db) {
     return getInMemoryStore().appConfig;
   }
-  try {
-    const rows = await db
-      .select()
-      .from(appSettings)
-      .where(eq(appSettings.key, SETTINGS_KEY))
-      .limit(1);
-    if (rows[0]?.config) {
-      const savedAccounts =
-        Array.isArray(rows[0].config.receivingAccounts) &&
-        rows[0].config.receivingAccounts.length > 0
-          ? rows[0].config.receivingAccounts
-          : DEFAULT_RECEIVING_ACCOUNTS;
+  const rows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.key, SETTINGS_KEY))
+    .limit(1);
+  if (rows[0]?.config) {
+    const savedAccounts =
+      Array.isArray(rows[0].config.receivingAccounts) &&
+      rows[0].config.receivingAccounts.length > 0
+        ? rows[0].config.receivingAccounts
+        : DEFAULT_RECEIVING_ACCOUNTS;
 
-      return {
-        ...DEFAULT_APP_CONFIG,
-        ...rows[0].config,
-        receivingAccounts: savedAccounts,
-        lastModelMetrics: {
-          ...DEFAULT_APP_CONFIG.lastModelMetrics,
-          ...(rows[0].config.lastModelMetrics || {}),
+    return {
+      ...DEFAULT_APP_CONFIG,
+      ...rows[0].config,
+      receivingAccounts: savedAccounts,
+      paymentReceiver: {
+        ...DEFAULT_APP_CONFIG.paymentReceiver,
+        ...(rows[0].config.paymentReceiver || {}),
+      },
+      checkoutUrls: {
+        ...DEFAULT_APP_CONFIG.checkoutUrls,
+        ...(rows[0].config.checkoutUrls || {}),
+      },
+      plans: {
+        free: {
+          ...DEFAULT_APP_CONFIG.plans.free,
+          ...(rows[0].config.plans?.free || {}),
         },
-        paymentReceiver: {
-          ...DEFAULT_APP_CONFIG.paymentReceiver,
-          ...(rows[0].config.paymentReceiver || {}),
+        pro_monthly: {
+          ...DEFAULT_APP_CONFIG.plans.pro_monthly,
+          ...(rows[0].config.plans?.pro_monthly || {}),
         },
-        checkoutUrls: {
-          ...DEFAULT_APP_CONFIG.checkoutUrls,
-          ...(rows[0].config.checkoutUrls || {}),
+        pro_yearly: {
+          ...DEFAULT_APP_CONFIG.plans.pro_yearly,
+          ...(rows[0].config.plans?.pro_yearly || {}),
         },
-        plans: {
-          free: {
-            ...DEFAULT_APP_CONFIG.plans.free,
-            ...(rows[0].config.plans?.free || {}),
-          },
-          pro_monthly: {
-            ...DEFAULT_APP_CONFIG.plans.pro_monthly,
-            ...(rows[0].config.plans?.pro_monthly || {}),
-          },
-          pro_yearly: {
-            ...DEFAULT_APP_CONFIG.plans.pro_yearly,
-            ...(rows[0].config.plans?.pro_yearly || {}),
-          },
-          organization: {
-            ...DEFAULT_APP_CONFIG.plans.organization,
-            ...(rows[0].config.plans?.organization || {}),
-          },
+        organization: {
+          ...DEFAULT_APP_CONFIG.plans.organization,
+          ...(rows[0].config.plans?.organization || {}),
         },
-      };
-    }
-  } catch {
-    // Fallback to default config
+      },
+    };
   }
   return DEFAULT_APP_CONFIG;
 }
@@ -174,26 +168,8 @@ export async function getReceivingAccountsWithUsage(): Promise<ReceivingWalletWi
   });
 }
 
-export async function resolveInitialUserRole(email: string): Promise<"admin" | "teacher"> {
-  const cleanEmail = email.trim().toLowerCase();
-  const ownerEmails = [
-    process.env.OWNER_EMAIL,
-    process.env.ADMIN_EMAIL,
-    process.env.GITHUB_EMAIL,
-  ]
-    .map((e) => (e || "").trim().toLowerCase())
-    .filter(Boolean);
-
-  if (ownerEmails.includes(cleanEmail)) {
-    return "admin";
-  }
-
-  const { db } = await getDbConnection();
-  if (!db) {
-    return getInMemoryStore().users.length === 0 ? "admin" : "teacher";
-  }
-  const totalUsers = await db.select({ value: count() }).from(users);
-  return (totalUsers[0]?.value ?? 0) === 0 ? "admin" : "teacher";
+export async function resolveInitialUserRole(_email: string): Promise<"teacher" | "admin"> {
+  return "teacher";
 }
 
 export async function getUserQuotaSnapshot(userId: string): Promise<UserQuotaSnapshot> {
@@ -369,7 +345,7 @@ export async function consumeUserPageQuota(
   const nextMonthly =
     (u.monthlyResetMonth === month ? u.monthlyPagesUsed : 0) + pagesToConsume;
 
-  await db
+  const charged = await db
     .update(users)
     .set({
       dailyPagesUsed: nextDaily,
@@ -377,7 +353,10 @@ export async function consumeUserPageQuota(
       monthlyPagesUsed: nextMonthly,
       monthlyResetMonth: month,
     })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), eq(users.dailyPagesUsed,u.dailyPagesUsed),
+      eq(users.monthlyPagesUsed,u.monthlyPagesUsed), eq(users.dailyResetDate,u.dailyResetDate),
+      eq(users.monthlyResetMonth,u.monthlyResetMonth))).returning();
+  if (!charged.length) throw new RequestError(409);
 
   return {
     allowed: true,
@@ -394,11 +373,26 @@ export async function consumeUserPageQuota(
   };
 }
 
+export async function checkout(plan: SubscriptionPlanId, annual: boolean) {
+  if (plan === "free" || !["pro_monthly", "pro_yearly", "organization"].includes(plan)) throw new RequestError();
+  const config = await getGlobalAppConfig();
+  const usd = plan === "organization" && annual ? config.plans.organization.yearlyPriceUsd : config.plans[plan].priceUsd;
+  const pkr = Math.round(usd * (config.paymentReceiver.usdToPkrRate || 278));
+  const accounts = await getReceivingAccountsWithUsage();
+  const account = accounts.find(w => w.enabled && w.accountNumber.trim() &&
+    w.remainingTodayPkr >= pkr && w.remainingMonthPkr >= pkr);
+  if (!account || !(pkr > 0)) throw new RequestError(409);
+  const { id, provider, accountName, accountNumber, ibanOrNote } = account;
+  const checkoutUrl = account.checkoutUrl || config.checkoutUrls[plan];
+  return { id, provider, accountName, accountNumber, ibanOrNote, checkoutUrl, usd, pkr };
+}
+
 export async function createSubscriptionUpgradeRequest(params: {
   userId: string;
   userEmail: string;
   userName: string;
   requestedPlan: SubscriptionPlanId;
+  annual?: boolean;
   amountUsd?: number;
   amountPkr?: number;
   paymentMethod?: string;
@@ -413,30 +407,10 @@ export async function createSubscriptionUpgradeRequest(params: {
   notes?: string;
 }): Promise<{ id: string; routedTo: string }> {
   const id = `subreq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const [config, wallets] = await Promise.all([
-    getGlobalAppConfig(),
-    getReceivingAccountsWithUsage(),
-  ]);
-
-  const planUsd =
-    params.amountUsd ??
-    (params.requestedPlan === "pro_monthly"
-      ? config.plans.pro_monthly.priceUsd
-      : params.requestedPlan === "pro_yearly"
-      ? config.plans.pro_yearly.priceUsd
-      : params.requestedPlan === "organization"
-      ? config.plans.organization.priceUsd
-      : 0);
-  const planPkr =
-    params.amountPkr ?? Math.round(planUsd * (config.paymentReceiver.usdToPkrRate || 278));
-
-  const targetWallet =
-    wallets.find((w) => w.id === params.receivingAccountId) ||
-    selectActiveReceivingWallet(wallets, planPkr);
-
-  const recvId = targetWallet?.id || "recv-nayapay-1";
-  const recvProvider = targetWallet?.provider || "NayaPay";
-  const recvNumber = targetWallet?.accountNumber || "03288537102";
+  const target = await checkout(params.requestedPlan, params.annual === true);
+  if (target.id !== params.receivingAccountId || params.amountPkr !== target.pkr ||
+      params.amountUsd !== target.usd || !params.transactionId?.trim()) throw new RequestError(409);
+  const { id: recvId, provider: recvProvider, accountNumber: recvNumber, usd: planUsd, pkr: planPkr } = target;
   const autoRenewReq =
     params.autoRenewRequested === undefined ? true : Boolean(params.autoRenewRequested);
 
@@ -472,6 +446,7 @@ export async function createSubscriptionUpgradeRequest(params: {
     userEmail: params.userEmail,
     userName: params.userName,
     requestedPlan: params.requestedPlan,
+    annualBilling: params.requestedPlan === "organization" && params.annual === true,
     amountUsd: planUsd,
     amountPkr: planPkr,
     paymentMethod: (params.paymentMethod || recvProvider).trim(),

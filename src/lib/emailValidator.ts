@@ -144,12 +144,13 @@ export async function verifyEmailDomainExists(rawEmail: string): Promise<EmailEx
 }
 
 /**
- * Resolves the managed Neon Auth URL from Vercel env (`EXAMVISION_DB_NEON_AUTH_URL` / `NEON_AUTH_BASE_URL`)
+ * Resolves the managed Neon Auth URL from explicit or integration settings
  * or derives it automatically from the active Neon PostgreSQL URL so both local and Vercel work seamlessly.
  */
 export function resolveNeonAuthBaseUrl(): string {
   const direct = (
     process.env.NEON_AUTH_BASE_URL ||
+    process.env.EXAMVISION_DB_NEON_AUTH_BASE_URL ||
     process.env.EXAMVISION_DB_NEON_AUTH_URL ||
     ""
   )

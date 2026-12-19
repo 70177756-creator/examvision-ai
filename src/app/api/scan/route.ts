@@ -1,238 +1,158 @@
+import { guarded, positive, limit, RequestError } from "@/lib/security";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchExamByIdFromDb } from "@/lib/dbQueries";
-import { runNvidiaVisionHandwritingOcr } from "@/lib/nvidiaVisionOcr";
-import { uploadScanToVercelBlob } from "@/lib/blobStorage";
+import { analyzeImageQuality, imageData, validateUpload } from "@/lib/uploads";
+import { storeImage, privateOptions } from "@/lib/blobStorage";
 import { ScannedPageRecord } from "@/types/exam";
-import { resolveFastApiUrl } from "@/lib/fastApiUrl";
+import { referencePdf } from "@/lib/referencePdf";
 import { getCurrentSessionUser } from "@/lib/auth";
 import { consumeUserPageQuota } from "@/lib/quotaAndSettings";
+import { getDbConnection } from "@/db";
+import { sql } from "drizzle-orm";
+import { persistScanPage } from "@/lib/scanPageStore";
 
-const FASTAPI_URL = resolveFastApiUrl();
+export const maxDuration = 60;
 
-export async function POST(req: NextRequest) {
-  const user = await getCurrentSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+async function handlePOST(
+  req: NextRequest,
+  user: NonNullable<Awaited<ReturnType<typeof getCurrentSessionUser>>>,
+  onCharged = () => {},
+) {
+  let bytes: Buffer, mime: string, examId: string, source: ScannedPageRecord["source"];
+  let start = 1;
+  if (req.headers.get("content-type")?.includes("multipart/form-data")) {
+    const form = await req.formData();
+    const file = form.get("file");
+    if (
+      !(file instanceof File) ||
+      [...form.values()].filter((v) => typeof v !== "string").length > positive("UPLOAD_FILES", 1, 1)
+    )
+      throw new RequestError();
+    bytes = Buffer.from(await file.arrayBuffer());
+    mime = file.type;
+    examId = String(form.get("examId") || "").trim();
+    source = mime === "application/pdf" ? "upload-pdf" : "upload-image";
+  } else {
+    const body = await req.json();
+    examId = String(body.examId || "").trim();
+    if (examId && !(await fetchExamByIdFromDb(examId, user.id))) throw new RequestError(404);
+    ({ bytes, mime } = imageData(body.imageBase64 || ""));
+    source = body.source === "camera-manual" ? "camera-manual" : "camera-auto";
+    if (Number.isSafeInteger(body.pageNumber) && body.pageNumber > 0) start = body.pageNumber;
   }
+  if (source.startsWith("upload") && examId && !(await fetchExamByIdFromDb(examId, user.id)))
+    throw new RequestError(404);
+  const count = await validateUpload(bytes, mime, source === "upload-pdf");
+  const images: Buffer[] = [];
+  if (source === "upload-pdf") {
+    for (let i = 0; i < count; i++) {
+      const { image } = await referencePdf(bytes, i + 1, true);
+      if (!image) throw new RequestError();
+      const jpeg = Buffer.from(image);
+      await validateUpload(jpeg, "image/jpeg");
+      images.push(jpeg);
+    }
+    mime = "image/jpeg";
+  } else images.push(bytes);
+  const quotaCheck = await charge(user.id, count);
+  if (quotaCheck instanceof Response) return quotaCheck;
+  onCharged();
+  const pages: ScannedPageRecord[] = [];
+  for (const image of images) {
+    const ref = await storeImage(
+      "data:" + mime + ";base64," + image.toString("base64"),
+      user.id,
+      "scan",
+    );
+    const page: ScannedPageRecord = {
+      id: crypto.randomUUID(),
+      pageNumber: start + pages.length,
+      capturedAt: new Date().toISOString(),
+      source,
+      originalDataUrl: ref,
+      previewDataUrl: ref,
+      warpedDataUrl: ref,
+      ...(await analyzeImageQuality(image)),
+    };
+    await persistScanPage(page, user.id, image);
+    pages.push(page);
+  }
+  return NextResponse.json({ pages, storedInVercelBlob: true, quota: quotaCheck.quota });
+}
 
-  // Enforce daily free scan quota (10 pages/day) or active subscription monthly limit
-  const quotaCheck = await consumeUserPageQuota(user.id, 1);
-  if (!quotaCheck.allowed) {
+export const POST = guarded(async (req: NextRequest) => {
+  const user = await getCurrentSessionUser();
+  if (!user) return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  await limit("SCAN", user.id);
+  await limit("UPLOAD", user.id);
+  const requestId = req.headers.get("idempotency-key");
+  if (!requestId) return handlePOST(req, user);
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId)) throw new RequestError();
+  const { db } = await getDbConnection();
+  await db!.execute(sql`DELETE FROM scan_request_results WHERE created_at < now() - interval '7 days'`);
+  const reserved = await db!.execute(
+    sql`INSERT INTO scan_request_results(owner_id,request_id) VALUES(${user.id},${requestId}::uuid) ON CONFLICT DO NOTHING RETURNING request_id`,
+  );
+  if (!reserved.rows.length) {
+    const cached = (
+      await db!.execute(
+        sql`SELECT response_status,response FROM scan_request_results WHERE owner_id=${user.id} AND request_id=${requestId}::uuid`,
+      )
+    ).rows[0] as
+      { response_status: number | null; response: Record<string, unknown> | null } | undefined;
+    if (cached?.response)
+      return NextResponse.json(cached.response, { status: cached.response_status ?? 200 });
     return NextResponse.json(
       {
-        error: quotaCheck.error,
-        quotaExceeded: true,
-        quota: quotaCheck.quota,
+        error: "scan_request_in_progress",
+        message: "This upload is already processing. Retry the same request shortly.",
       },
-      { status: 402 }
+      { status: 409, headers: { "Retry-After": "2" } },
     );
   }
-
-  const contentType = req.headers.get("content-type") || "";
-
-  // 1. Multipart PDF or Image file upload
-  if (contentType.includes("multipart/form-data")) {
-    const form = await req.formData();
-    const file = form.get("file") as File | null;
-    const examId = String(form.get("examId") || "").trim();
-    if (!file) {
-      return NextResponse.json({ error: "Missing uploaded file" }, { status: 400 });
-    }
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const isPdf = file.name.toLowerCase().endsWith(".pdf") || file.type === "application/pdf";
-    const exam = examId ? await fetchExamByIdFromDb(examId, user.id) : null;
-
-    if (isPdf) {
-      try {
-        const fd = new FormData();
-        fd.append("file", new Blob([bytes], { type: "application/pdf" }), file.name);
-        const res = await fetch(`${FASTAPI_URL}/scan-pdf`, { method: "POST", body: fd });
-        if (res.ok) {
-          const data = await res.json();
-          const pages: ScannedPageRecord[] = (data.pages || []).map(
-            (p: {
-              page_number: number;
-              warped_image_base64: string;
-              quality_gate: { laplacian_variance: number; passed_quality_gate: boolean; issues: string[] };
-              confidence: number;
-              needs_human_review: boolean;
-            }) => ({
-              id: `pdf-pg-${Date.now()}-${p.page_number}`,
-              pageNumber: p.page_number,
-              capturedAt: new Date().toISOString(),
-              source: "upload-pdf",
-              previewDataUrl: `data:image/png;base64,${p.warped_image_base64}`,
-              warpedDataUrl: `data:image/png;base64,${p.warped_image_base64}`,
-              sharpnessScore: p.quality_gate?.laplacian_variance ?? 180,
-              confidence: p.confidence,
-              passedQualityGate: p.quality_gate?.passed_quality_gate ?? true,
-              needsHumanReview: p.needs_human_review,
-              issues: p.quality_gate?.issues ?? [],
-            })
-          );
-          const ocrResult =
-            exam && pages[0]?.warpedDataUrl
-              ? await runNvidiaVisionHandwritingOcr(pages[0].warpedDataUrl, exam.questions)
-              : null;
-          return NextResponse.json({ pages, ocr: ocrResult, quota: quotaCheck.quota });
-        }
-      } catch {
-        // Fallback when FastAPI is offline
-      }
-      return NextResponse.json({
-        pages: [
-          {
-            id: `pdf-fallback-${Date.now()}`,
-            pageNumber: 1,
-            capturedAt: new Date().toISOString(),
-            source: "upload-pdf",
-            previewDataUrl: "/logo-256.png",
-            sharpnessScore: 220,
-            confidence: 0.88,
-            passedQualityGate: true,
-            needsHumanReview: false,
-            issues: [],
-          } satisfies ScannedPageRecord,
-        ],
-        ocr: null,
-      });
-    }
-
-    // Standard Image Upload -> OpenCV warp via FastAPI (if online) + NVIDIA Vision OCR
-    const base64Img = bytes.toString("base64");
-    const mime = file.type || "image/jpeg";
-    const previewUrl = `data:${mime};base64,${base64Img}`;
-    let page: ScannedPageRecord = {
-      id: `img-${Date.now()}`,
-      pageNumber: 1,
-      capturedAt: new Date().toISOString(),
-      source: "upload-image",
-      previewDataUrl: previewUrl,
-      warpedDataUrl: previewUrl,
-      sharpnessScore: 210,
-      confidence: 0.9,
-      passedQualityGate: true,
-      needsHumanReview: false,
-      issues: [],
-    };
-
-    try {
-      const fd = new FormData();
-      fd.append("file", new Blob([bytes], { type: mime }), file.name);
-      fd.append("include_warped_base64", "true");
-      const res = await fetch(`${FASTAPI_URL}/scan-page`, { method: "POST", body: fd });
-      if (res.ok) {
-        const data = await res.json();
-        page = {
-          ...page,
-          warpedDataUrl: data.warped_image_base64
-            ? `data:image/png;base64,${data.warped_image_base64}`
-            : previewUrl,
-          sharpnessScore: data.quality_gate?.laplacian_variance ?? 240,
-          confidence: data.confidence ?? 0.92,
-          passedQualityGate: data.quality_gate?.passed_quality_gate ?? true,
-          needsHumanReview: Boolean(data.needs_human_review),
-          issues: data.quality_gate?.issues ?? [],
-        };
-      }
-    } catch {
-      // Keep original image when FastAPI is offline
-    }
-
-    const ocrResult = exam
-      ? await runNvidiaVisionHandwritingOcr(previewUrl, exam.questions)
-      : null;
-
-    // Persist scanned sheet permanently to Vercel Blob (EXAMVISION_SCANS_READ_WRITE_TOKEN)
-    const blobTarget = page.warpedDataUrl || previewUrl;
-    const blobUpload = await uploadScanToVercelBlob(blobTarget, file.name || "uploaded-sheet", mime);
-    if (blobUpload.storedInBlob) {
-      page.previewDataUrl = blobUpload.url;
-      page.warpedDataUrl = blobUpload.url;
-    }
-
-    return NextResponse.json({
-      pages: [page],
-      ocr: ocrResult,
-      storedInVercelBlob: blobUpload.storedInBlob,
-      quota: quotaCheck.quota,
-    });
-  }
-
-  // 2. JSON payload (Continuous Camera base64 frame OR Real Sample Sheet)
-  const body = await req.json();
-  const examId = String(body.examId || "").trim();
-  const exam = examId ? await fetchExamByIdFromDb(examId, user.id) : null;
-
-  const imageBase64: string = body.imageBase64 || "";
-  const source: ScannedPageRecord["source"] = body.source || "camera-auto";
-  const clientSharpness: number = Number(body.sharpnessScore || 195);
-
-  let page: ScannedPageRecord = {
-    id: `scan-${Date.now()}`,
-    pageNumber: Number(body.pageNumber || 1),
-    capturedAt: new Date().toISOString(),
-    source,
-    previewDataUrl: imageBase64 || "/logo-256.png",
-    warpedDataUrl: imageBase64 || "/logo-256.png",
-    sharpnessScore: Number(clientSharpness.toFixed(1)),
-    confidence: clientSharpness >= 85 ? 0.91 : 0.62,
-    passedQualityGate: clientSharpness >= 85,
-    needsHumanReview: clientSharpness < 85,
-    issues: clientSharpness >= 85 ? [] : [`low_sharpness(${clientSharpness.toFixed(1)}<85.0)`],
-  };
-
-  if (imageBase64.startsWith("data:image")) {
-    try {
-      const fd = new FormData();
-      fd.append("image_base64", imageBase64);
-      fd.append("include_warped_base64", "true");
-      const res = await fetch(`${FASTAPI_URL}/scan-page`, { method: "POST", body: fd });
-      if (res.ok) {
-        const data = await res.json();
-        page = {
-          ...page,
-          warpedDataUrl: data.warped_image_base64
-            ? `data:image/png;base64,${data.warped_image_base64}`
-            : imageBase64,
-          sharpnessScore: data.quality_gate?.laplacian_variance ?? clientSharpness,
-          confidence: data.confidence ?? 0.92,
-          passedQualityGate: data.quality_gate?.passed_quality_gate ?? true,
-          needsHumanReview: Boolean(data.needs_human_review),
-          issues: data.quality_gate?.issues ?? [],
-        };
-      }
-    } catch {
-      // Fallback to client sharpness
-    }
-  }
-
-  // Run NVIDIA NIM Vision-Language Handwriting OCR directly on the captured sheet!
-  const ocrResult =
-    exam && imageBase64.startsWith("data:image")
-      ? await runNvidiaVisionHandwritingOcr(imageBase64, exam.questions)
-      : null;
-
-  // Persist captured camera/sample sheet to Vercel Blob so Neon stores a clean HTTPS URL
-  let storedInVercelBlob = false;
-  if (imageBase64.startsWith("data:image")) {
-    const targetData = page.warpedDataUrl || imageBase64;
-    const blobUpload = await uploadScanToVercelBlob(
-      targetData,
-      `camera-p${page.pageNumber}`,
-      "image/jpeg"
-    );
-    if (blobUpload.storedInBlob) {
-      page.previewDataUrl = blobUpload.url;
-      page.warpedDataUrl = blobUpload.url;
-      storedInVercelBlob = true;
-    }
-  }
-
-  return NextResponse.json({
-    pages: [page],
-    ocr: ocrResult,
-    storedInVercelBlob,
-    quota: quotaCheck.quota,
+  let charged = false;
+  const response = await handlePOST(req, user, () => {
+    charged = true;
+  }).catch(async (error) => {
+    if (!charged)
+      await db!.execute(
+        sql`DELETE FROM scan_request_results WHERE owner_id=${user.id} AND request_id=${requestId}::uuid AND response IS NULL`,
+      );
+    throw error;
   });
+  if (response.status === 402) {
+    await db!.execute(
+      sql`DELETE FROM scan_request_results WHERE owner_id=${user.id} AND request_id=${requestId}::uuid AND response IS NULL`,
+    );
+    return response;
+  }
+  if (response.status < 500) {
+    const payload = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (payload) {
+      // Keep only opaque page references and operational metadata; OCR answer text is not part of this retry cache.
+      if (typeof payload === "object" && payload !== null)
+        delete (payload as Record<string, unknown>).ocr;
+      await db!.execute(
+        sql`UPDATE scan_request_results SET response_status=${response.status},response=${JSON.stringify(payload)}::jsonb WHERE owner_id=${user.id} AND request_id=${requestId}::uuid AND response IS NULL`,
+      );
+    }
+  }
+  return response;
+});
+
+async function charge(userId: string, count: number) {
+  privateOptions();
+  // Enforce daily free scan quota (10 pages/day) or active subscription monthly limit
+  const quotaCheck = await consumeUserPageQuota(userId, count);
+  if (!quotaCheck.allowed) {
+    return NextResponse.json(
+      { error: quotaCheck.error, quota: quotaCheck.quota, quotaExceeded: true },
+      { status: 402 },
+    );
+  }
+
+  return quotaCheck;
 }

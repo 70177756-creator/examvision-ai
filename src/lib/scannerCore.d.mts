@@ -1,0 +1,14 @@
+import type { ScannedPageRecord } from "@/types/exam";
+export function frameMetrics(rgba: ArrayLike<number>, width: number, height: number): { luma: Float32Array; brightness: number; sharpness: number; paperCoverage: number };
+export function frameDifference(a: ArrayLike<number> | null, b: ArrayLike<number> | null): number;
+export function captureGuidance(args: {metrics?: {brightness:number;sharpness:number;paperCoverage:number}|null;motion:number;sharpnessMin?:number;stableMax?:number;brightnessMin?:number;brightnessMax?:number;coverageMin?:number}): {ready:boolean;message:string};
+export function shouldCapture(args: {auto:boolean;waitingForPageChange:boolean;ready:boolean;stableForMs:number;requiredMs?:number}): boolean;
+export function reorderPages(pages: ScannedPageRecord[], fromId: string, toIndex: number): ScannedPageRecord[];
+export function rotatePage<T extends ScannedPageRecord>(page:T,direction?:number):T;
+export function fingerprintMatch(a:{sha256?:string;perceptual?:string}|undefined,b:{sha256?:string;perceptual?:string}|undefined,nearThreshold?:number):"exact"|"near"|null;
+export function mergeOcrAnswers(current:Record<string,string>,extracted:Record<string,{text?:string;selectedOption?:string}|string>):Record<string,string>;
+export function replacePage(pages:ScannedPageRecord[],oldId:string,replacement:ScannedPageRecord):ScannedPageRecord[];
+export function removePage(pages:ScannedPageRecord[],id:string):ScannedPageRecord[];
+export function cameraErrorMessage(error:unknown):string;
+export function requestCamera<T>(mediaDevices:{getUserMedia?:(constraints:MediaStreamConstraints)=>Promise<T>}|undefined,constraints:MediaStreamConstraints):Promise<T>;
+export function postFormWithProgress<T=unknown>(form:FormData,onProgress:(percent:number)=>void,createRequest?:()=>XMLHttpRequest,idempotencyKey?:string):Promise<{ok:boolean;status:number;data:T}>;

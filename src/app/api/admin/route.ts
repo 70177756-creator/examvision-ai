@@ -1,4 +1,5 @@
-import { desc, eq } from "drizzle-orm";
+import { guarded, limit, RequestError } from "@/lib/security";
+import { sql, desc, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { getDbConnection } from "@/db";
 import {
@@ -22,7 +23,6 @@ import {
   getReceivingAccountsWithUsage,
   saveGlobalAppConfig,
 } from "@/lib/quotaAndSettings";
-import { triggerIncrementalModelTraining } from "@/lib/continualLearning";
 
 async function requireAdminOrCheckZeroAdmins() {
   const user = await getCurrentSessionUser();
@@ -42,7 +42,7 @@ async function requireAdminOrCheckZeroAdmins() {
   return { user, isAdmin: false, zeroAdminsInDb: adminRows.length === 0 };
 }
 
-export async function GET() {
+async function handleGET() {
   const { user, isAdmin, zeroAdminsInDb } = await requireAdminOrCheckZeroAdmins();
   if (!user) {
     return NextResponse.json({ error: "Please sign in first." }, { status: 401 });
@@ -240,7 +240,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "");
   const { user, isAdmin, zeroAdminsInDb } = await requireAdminOrCheckZeroAdmins();
@@ -251,17 +251,10 @@ export async function POST(req: NextRequest) {
 
   const { db } = await getDbConnection();
 
-  // Allow owner to claim admin status if zero admins exist OR valid OWNER_ACCESS_CODE / AUTH_SECRET is entered
   if (action === "claim_owner") {
-    const providedCode = String(body.accessCode || "").trim();
-    const validCodes = [
-      process.env.OWNER_ACCESS_CODE,
-      process.env.AUTH_SECRET,
-    ]
-      .map((s) => (s || "").trim())
-      .filter(Boolean);
-
-    if (!zeroAdminsInDb && !validCodes.includes(providedCode)) {
+    await limit("OWNER", user.id);
+    const code = process.env.OWNER_ACCESS_CODE?.trim();
+    if (!code || code === process.env.AUTH_SECRET || code !== body.accessCode) {
       return NextResponse.json(
         { error: "Invalid Owner Access Key." },
         { status: 403 }
@@ -299,11 +292,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, appConfig: saved, receivingWallets });
   }
 
-  // 1b. Trigger Continual Model Training on User-Shared Data
-  if (action === "train_model_now") {
-    const result = await triggerIncrementalModelTraining();
-    return NextResponse.json(result);
-  }
 
   // 2. Direct User Row Edit (role, plan, autoRenew, quota reset, custom limit, name, department)
   if (action === "update_user") {
@@ -427,41 +415,23 @@ export async function POST(req: NextRequest) {
         }
       }
     } else {
-      const found = await db
-        .select()
-        .from(subscriptionRequests)
-        .where(eq(subscriptionRequests.id, reqId))
-        .limit(1);
-      if (found[0]) {
-        await db
-          .update(subscriptionRequests)
-          .set({ status: decision })
-          .where(eq(subscriptionRequests.id, reqId));
-        if (decision === "approved") {
-          const existingU = await db
-            .select()
-            .from(users)
-            .where(eq(users.id, found[0].userId))
-            .limit(1);
-          const isYearly =
-            found[0].requestedPlan === "pro_yearly" ||
-            (found[0].notes || "").toLowerCase().includes("yearly");
-          const days = isYearly ? 365 : 30;
-          const baseMs = existingU[0]?.subscriptionRenewsAt
-            ? Math.max(Date.now(), existingU[0].subscriptionRenewsAt.getTime())
-            : Date.now();
-          const renewsAt = new Date(baseMs + days * 86400000);
-          await db
-            .update(users)
-            .set({
-              plan: found[0].requestedPlan,
-              subscriptionStatus: "active",
-              autoRenew: found[0].autoRenewRequested ?? true,
-              subscriptionRenewsAt: renewsAt,
-            })
-            .where(eq(users.id, found[0].userId));
-        }
-      }
+      // A retry cannot apply a second billing period. Either both writes commit or neither does.
+      const result = await db.execute(sql`
+        WITH decided AS (
+          UPDATE subscription_requests SET status = ${decision}
+          WHERE id = ${reqId} AND status = 'pending'
+          RETURNING user_id, requested_plan, auto_renew_requested, annual_billing, status
+        ), activated AS (
+          UPDATE users AS u SET plan = d.requested_plan, subscription_status = 'active',
+            auto_renew = d.auto_renew_requested,
+            subscription_renews_at = greatest(now(), u.subscription_renews_at) +
+              CASE WHEN d.requested_plan = 'pro_yearly' OR d.annual_billing
+                   THEN interval '365 days' ELSE interval '30 days' END
+          FROM decided d WHERE u.id = d.user_id AND d.status = 'approved'
+          RETURNING u.id
+        )
+        SELECT status FROM decided`);
+      if (!result.rows.length) throw new RequestError(409);
     }
     return NextResponse.json({ ok: true });
   }
@@ -511,3 +481,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ error: "Unsupported admin action." }, { status: 400 });
 }
+
+export const GET = guarded(handleGET);
+export const POST = guarded(handlePOST);

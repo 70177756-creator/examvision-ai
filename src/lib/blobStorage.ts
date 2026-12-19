@@ -1,63 +1,79 @@
-import { put } from "@vercel/blob";
+import { get, put } from "@vercel/blob";
+import { sql } from "drizzle-orm";
+import { getDbConnection } from "@/db";
+import { RequestError } from "./security";
+import { imageData, validateUpload, pagesLimit } from "./uploads";
+import type { AuthUser } from "./auth";
+import type { ScannedPageRecord } from "@/types/exam";
+import { getVercelOidcTokenSync } from "@vercel/oidc";
+import { privateStorageConfig } from "./deploymentConfig";
 
-function resolveBlobToken(): string {
-  return (
-    process.env.EXAMVISION_SCANS_READ_WRITE_TOKEN ||
-    process.env.BLOB_READ_WRITE_TOKEN ||
-    ""
-  ).trim();
+export function privateOptions() {
+  const config = privateStorageConfig();
+  const access = "private" as const;
+  if (!config.storeId) return { access, token: config.token };
+  // Resolve per request. Without an explicit identity the SDK can fall back
+  // to BLOB_READ_WRITE_TOKEN, which may belong to a different store.
+  const oidcToken = getVercelOidcTokenSync().trim();
+  if (!oidcToken) throw new Error("Private storage identity unavailable");
+  return { access, storeId: config.storeId, oidcToken };
 }
 
-export function isVercelBlobConfigured(): boolean {
-  return Boolean(resolveBlobToken());
+const validId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const pathFor = (id: string) => "documents/" + id;
+
+export async function storeImage(data: string, owner: string, purpose: "scan" | "receipt", upload = put) {
+  const { bytes, mime } = imageData(data);
+  await validateUpload(bytes, mime);
+  const id = crypto.randomUUID();
+  const blob = await upload(pathFor(id), bytes, { ...privateOptions(), contentType: mime, addRandomSuffix: false });
+  if (!new URL(blob.url).hostname.endsWith(".private.blob.vercel-storage.com") || blob.pathname !== pathFor(id))
+    throw new Error("Unexpected store");
+  const { db } = await getDbConnection();
+  await db!.execute(sql`insert into private_documents(id,owner_id,purpose,mime) values (${id},${owner},${purpose},${mime})`);
+  return "/api/files/" + id;
 }
 
-/**
- * Uploads a scanned exam sheet (base64 data URL or Buffer) to Vercel Blob Storage
- * (`EXAMVISION_SCANS_READ_WRITE_TOKEN`) and returns its permanent public HTTPS CDN URL.
- * Falls back cleanly to the original dataUrl if no Blob token is configured or offline.
- */
-export async function uploadScanToVercelBlob(
-  dataUrlOrBuffer: string | Buffer,
-  filenameHint = "sheet.jpg",
-  contentType = "image/jpeg"
-): Promise<{ url: string; storedInBlob: boolean }> {
-  const token = resolveBlobToken();
-  const fallbackUrl =
-    typeof dataUrlOrBuffer === "string"
-      ? dataUrlOrBuffer
-      : `data:${contentType};base64,${dataUrlOrBuffer.toString("base64")}`;
-
-  if (!token) {
-    return { url: fallbackUrl, storedInBlob: false };
-  }
-
-  try {
-    let buffer: Buffer;
-    let mime = contentType;
-    if (typeof dataUrlOrBuffer === "string") {
-      const m = dataUrlOrBuffer.match(/^data:([^;]+);base64,(.*)$/);
-      if (!m) {
-        return { url: dataUrlOrBuffer, storedInBlob: false };
-      }
-      mime = m[1] || contentType;
-      buffer = Buffer.from(m[2], "base64");
-    } else {
-      buffer = dataUrlOrBuffer;
+export async function validatePages(pages: ScannedPageRecord[], owner: string) {
+  if (!Array.isArray(pages) || pages.length > pagesLimit()) throw new RequestError(413);
+  if (!pages.length) return;
+  const { db } = await getDbConnection();
+  for (const page of pages) {
+    const refs=[page.previewDataUrl,page.warpedDataUrl??page.previewDataUrl,page.originalDataUrl??page.previewDataUrl];
+    for(const ref of new Set(refs)){
+      const id = ref?.startsWith("/api/files/") ? ref.slice(11) : "";
+      if (!id || !validId.test(id) || ref !== "/api/files/" + id) throw new RequestError();
+      const result = await db!.execute(sql`select 1 from private_documents where id = ${id} and owner_id = ${owner} and purpose = 'scan'`);
+      if (!result.rows.length) throw new RequestError(404);
     }
-
-    const ext = mime.includes("png") ? "png" : mime.includes("pdf") ? "pdf" : "jpg";
-    const safeName = filenameHint.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const blobPath = `examvision-scans/${Date.now()}-${safeName}.${ext}`;
-
-    const blob = await put(blobPath, buffer, {
-      access: "public",
-      contentType: mime,
-      token,
-    });
-
-    return { url: blob.url, storedInBlob: true };
-  } catch {
-    return { url: fallbackUrl, storedInBlob: false };
   }
+}
+
+export async function readFile(id: string, user: AuthUser, download = get) {
+  if (!validId.test(id)) throw new RequestError(404);
+  const { db } = await getDbConnection();
+  const row = (await db!.execute(sql`select mime from private_documents where id = ${id}
+    and (owner_id = ${user.id} or (${user.role} = 'admin' and purpose = 'receipt'))`)).rows[0];
+  const reference = row ? undefined : (await db!.execute(sql`
+    select p->>'mime' as mime from exam_drafts d cross join lateral jsonb_array_elements(d.data->'pages') p
+    where d.owner_id=${user.id} and p->>'fileId'=${id} limit 1`)).rows[0];
+  if (!row && !reference) throw new RequestError(404);
+  const file = await download(pathFor(id), { ...privateOptions(), useCache: false });
+  if (file?.statusCode !== 200) throw new RequestError(404);
+  const mime = String((row ?? reference)!.mime);
+  return new Response(file.stream, { headers: {
+    "Content-Type": mime,
+    "Content-Disposition": mime === "application/pdf" ? 'attachment; filename="reference.pdf"' : 'inline; filename="document.' + mime.slice(6) + '"',
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "private, no-store",
+  } });
+}
+
+export async function storeReference(bytes:Buffer,mime:string,upload=put) {
+  const id=crypto.randomUUID();
+  const blob=await upload(pathFor(id),bytes,{...privateOptions(),contentType:mime,addRandomSuffix:false});
+  if(!new URL(blob.url).hostname.endsWith(".private.blob.vercel-storage.com") || blob.pathname!==pathFor(id))
+    throw new Error("Unexpected store");
+  return id;
 }

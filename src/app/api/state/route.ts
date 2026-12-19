@@ -1,3 +1,4 @@
+import { guarded, limit, RequestError } from "@/lib/security";
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSessionUser } from "@/lib/auth";
 import {
@@ -12,21 +13,19 @@ import {
   cancelUserSubscription,
   createSubscriptionUpgradeRequest,
   getGlobalAppConfig,
-  getReceivingAccountsWithUsage,
+  checkout,
   getUserQuotaSnapshot,
   updateUserAutoRenewSetting,
 } from "@/lib/quotaAndSettings";
-import { recordSubmissionTrainingSamples } from "@/lib/continualLearning";
-import { uploadScanToVercelBlob } from "@/lib/blobStorage";
+import { storeImage } from "@/lib/blobStorage";
 import { SubscriptionPlanId } from "@/lib/appConfig";
 import { Exam, StudentSubmission } from "@/types/exam";
 
-export async function GET() {
-  const [currentUser, appConfig, receivingWallets] = await Promise.all([
-    getCurrentSessionUser(),
-    getGlobalAppConfig(),
-    getReceivingAccountsWithUsage(),
-  ]);
+async function handleGET() {
+  const currentUser = await getCurrentSessionUser();
+  const config = await getGlobalAppConfig();
+  const { announcementBanner, maintenanceMode, signupsEnabled } = config;
+  const appConfig = { announcementBanner, maintenanceMode, signupsEnabled };
   if (!currentUser) {
     return NextResponse.json({
       currentUser: null,
@@ -34,7 +33,6 @@ export async function GET() {
       submissions: [],
       quota: null,
       appConfig,
-      receivingWallets,
     });
   }
 
@@ -49,12 +47,23 @@ export async function GET() {
     exams,
     submissions,
     quota,
-    appConfig,
-    receivingWallets,
+    appConfig: {
+      ...appConfig,
+      paymentReceiver: { usdToPkrRate: config.paymentReceiver.usdToPkrRate },
+      plans: Object.fromEntries(["free","pro_monthly","pro_yearly","organization"].map(key => {
+        const p = config.plans[key as SubscriptionPlanId];
+        return [key, { name: p.name, priceUsd: p.priceUsd, tagline: p.tagline, features: p.features,
+          dailyPageLimit: "dailyPageLimit" in p ? p.dailyPageLimit : undefined,
+          monthlyPageLimit: "monthlyPageLimit" in p ? p.monthlyPageLimit : undefined,
+          monthlyEquivalentUsd: "monthlyEquivalentUsd" in p ? p.monthlyEquivalentUsd : undefined,
+          yearlyPriceUsd: "yearlyPriceUsd" in p ? p.yearlyPriceUsd : undefined,
+          includedSeats: "includedSeats" in p ? p.includedSeats : undefined }];
+      })),
+    },
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const currentUser = await getCurrentSessionUser();
   if (!currentUser) {
     return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
@@ -65,12 +74,16 @@ export async function POST(req: NextRequest) {
     try {
       const saved = await upsertExamInDb(body.exam as Exam, currentUser.id);
       return NextResponse.json({ ok: true, exam: saved });
-    } catch {
+    } catch (err) {
+      if (!(err instanceof Error && err.message === "FORBIDDEN")) throw err;
       return NextResponse.json({ error: "Could not save this exam." }, { status: 403 });
     }
   }
 
   if (body.action === "delete_exam") {
+    const exam = await fetchExamByIdFromDb(String(body.examId), currentUser.id);
+    if (!exam) throw new RequestError(404);
+    if (exam.approval) throw new RequestError(409);
     await deleteExamFromDb(String(body.examId), currentUser.id);
     return NextResponse.json({ ok: true });
   }
@@ -91,10 +104,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, quota });
   }
 
+  if (body.action === "checkout") {
+    return NextResponse.json(await checkout(body.requestedPlan, body.annual === true));
+  }
+
   if (body.action === "request_plan_upgrade") {
     const requestedPlan = String(body.requestedPlan || "pro_monthly") as SubscriptionPlanId;
     const validPlans: SubscriptionPlanId[] = [
-      "free",
       "pro_monthly",
       "pro_yearly",
       "organization",
@@ -103,21 +119,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid subscription plan." }, { status: 400 });
     }
     let receiptUrl = String(body.receiptUrl || "").trim();
-    if (receiptUrl.startsWith("data:image")) {
-      const uploaded = await uploadScanToVercelBlob(
-        receiptUrl,
-        `payment-receipt-${currentUser.id}`,
-        "image/jpeg"
-      );
-      if (uploaded.storedInBlob) {
-        receiptUrl = uploaded.url;
-      }
-    }
+    await limit("UPLOAD", currentUser.id);
+    if (receiptUrl) receiptUrl = await storeImage(receiptUrl, currentUser.id, "receipt");
     const created = await createSubscriptionUpgradeRequest({
       userId: currentUser.id,
       userEmail: currentUser.email,
       userName: currentUser.name,
       requestedPlan,
+      annual: body.annual === true,
       amountUsd: body.amountUsd ? Number(body.amountUsd) : undefined,
       amountPkr: body.amountPkr ? Number(body.amountPkr) : undefined,
       paymentMethod: body.paymentMethod,
@@ -142,7 +151,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
 }
 
-export async function PATCH(req: NextRequest) {
+async function handlePATCH(req: NextRequest) {
   const currentUser = await getCurrentSessionUser();
   if (!currentUser) {
     return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
@@ -157,11 +166,13 @@ export async function PATCH(req: NextRequest) {
     if (!persisted) {
       return NextResponse.json({ error: "Paper not found." }, { status: 404 });
     }
-    fetchExamByIdFromDb(persisted.examId, currentUser.id)
-      .then((ex) => recordSubmissionTrainingSamples(persisted, ex, true))
-      .catch(() => undefined);
+
     return NextResponse.json({ ok: true, submission: persisted });
   }
 
   return NextResponse.json({ error: "Unsupported PATCH action" }, { status: 400 });
 }
+
+export const GET = guarded(handleGET);
+export const POST = guarded(handlePOST);
+export const PATCH = guarded(handlePATCH);

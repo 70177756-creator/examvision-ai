@@ -3,28 +3,47 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "test:cleanup": "esbuild tests/cleanup.test.cts --bundle --platform=node --packages=external --alias:@/db=./tests/cleanupDb.cts --outfile=.cleanup-test.cjs && node --test .cleanup-test.cjs",
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
     "lint": "next lint",
+    "test:approval": "esbuild tests/approval.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.approval-test.cjs && node --test tests/approvalAtomic.test.cjs .approval-test.cjs",
+    "test:scanner": "node --test tests/scannerCore.test.mjs && esbuild tests/scannerApi.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.scanner-api-test.cjs && node --test .scanner-api-test.cjs",
+    "test:image": "esbuild tests/imageProcessing.test.cts --bundle --platform=node --packages=external --alias:@/db=./src/db/index.ts --alias:@/types/exam=./src/types/exam.ts --outfile=.image-test.cjs && node --test .image-test.cjs",
+    "test:scan-processing": "esbuild tests/scanProcessingApi.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --alias:@/lib/nvidiaVisionOcr=./tests/mockVisionOcr.cjs --outfile=.scan-processing-api-test.cjs && node --test .scan-processing-api-test.cjs",
+    "test:answer-mapping": "esbuild tests/answerMapping.test.cts --bundle --platform=node --packages=external --outfile=.answer-mapping-test.cjs && node --test .answer-mapping-test.cjs",
+    "test:vision-mapping": "esbuild tests/visionMapping.test.cts --bundle --platform=node --packages=external --alias:@/types/exam=./src/types/exam.ts --outfile=.vision-mapping-test.cjs && node --test .vision-mapping-test.cjs",
+    "test:documents": "esbuild tests/documentIngestion.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.draft-test.cjs && node --test .draft-test.cjs",
+    "test:integration": "esbuild tests/gradingIntegration.test.cts --bundle --platform=node --packages=external --outfile=.grading-test.cjs && node --test .grading-test.cjs",
+    "test:security": "esbuild tests/security.test.cts --bundle --platform=node --packages=external --outfile=.security-test.cjs && node --test .security-test.cjs",
+    "test:deployment-config": "esbuild tests/deploymentConfig.test.cts --bundle --platform=node --packages=external --alias:@/lib/deploymentConfig=./src/lib/deploymentConfig.ts --alias:@/db=./src/db/index.ts --alias:@/types/exam=./src/types/exam.ts --outfile=.deployment-config-test.cjs && node --test .deployment-config-test.cjs",
+    "test:grader": "node --experimental-strip-types --import ./tests/register-ts-loader.mjs --test tests/nvidiaLlmGrader.test.mjs tests/gradingPhase3C.test.mjs",
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
+    "@napi-rs/canvas": "^1.2.1",
     "@neondatabase/serverless": "^1.2.2",
-    "@vercel/blob": "^2.9.0",
+    "@vercel/blob": "^3.0.0",
+    "@vercel/oidc": "6.0.4",
+    "@vercel/schedules": "^0.1.0",
     "bcryptjs": "^3.0.3",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
     "jose": "^6.3.1",
-    "jspdf": "^3.0.1",
-    "jspdf-autotable": "^5.0.2",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.479.0",
-    "next": "^15.5.29",
+    "next": "^15.5.31",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.0.0",
     "react-dom": "19.0.0",
-    "xlsx": "^0.18.5"
+    "sharp": "^0.35.6",
+    "write-excel-file": "^4.1.18",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -33,8 +52,17 @@
     "@types/react-dom": "^19.0.4",
     "autoprefixer": "^10.4.21",
     "drizzle-kit": "^0.31.11",
-    "postcss": "^8.5.3",
+    "esbuild": "^0.25.12",
+    "fflate": "^0.8.4",
+    "postcss": "8.5.35",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.8.2"
+  },
+  "overrides": {
+    "postcss": "$postcss",
+    "zod": "$zod",
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
   }
 }

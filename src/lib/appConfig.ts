@@ -39,15 +39,6 @@ export interface GlobalAppConfig {
   maintenanceMode: boolean;
   confidenceThreshold: number;
   googleClientId: string;
-  preferSelfTrainedModelOnly: boolean;
-  continualTrainingMode: boolean;
-  lastModelTrainedAt: string;
-  lastModelMetrics: {
-    samplesTrained: number;
-    teacherVerifiedCount: number;
-    mae: number | null;
-    r2: number | null;
-  };
   paymentReceiver: {
     provider: string;
     accountName: string;
@@ -96,41 +87,7 @@ export interface GlobalAppConfig {
   };
 }
 
-export const DEFAULT_RECEIVING_ACCOUNTS: ReceivingWalletAccount[] = [
-  {
-    id: "recv-nayapay-1",
-    provider: "NayaPay",
-    accountName: "Muhammad Saim",
-    accountNumber: "03288537102",
-    ibanOrNote: "Accepts NayaPay, Raast & IBFT from all banks/wallets",
-    dailyLimitPkr: 50000,
-    monthlyLimitPkr: 200000,
-    priority: 1,
-    enabled: true,
-  },
-  {
-    id: "recv-jazzcash-2",
-    provider: "JazzCash",
-    accountName: "Muhammad Saim",
-    accountNumber: "03288537102",
-    ibanOrNote: "Auto-failover #2 · Accepts JazzCash, Raast & IBFT",
-    dailyLimitPkr: 50000,
-    monthlyLimitPkr: 200000,
-    priority: 2,
-    enabled: true,
-  },
-  {
-    id: "recv-easypaisa-3",
-    provider: "EasyPaisa",
-    accountName: "Muhammad Saim",
-    accountNumber: "03288537102",
-    ibanOrNote: "Auto-failover #3 · Accepts EasyPaisa, Raast & IBFT",
-    dailyLimitPkr: 50000,
-    monthlyLimitPkr: 200000,
-    priority: 3,
-    enabled: true,
-  },
-];
+export const DEFAULT_RECEIVING_ACCOUNTS: ReceivingWalletAccount[] = [];
 
 export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
   announcementBanner: "",
@@ -138,19 +95,10 @@ export const DEFAULT_APP_CONFIG: GlobalAppConfig = {
   maintenanceMode: false,
   confidenceThreshold: 0.8,
   googleClientId: "",
-  preferSelfTrainedModelOnly: true,
-  continualTrainingMode: true,
-  lastModelTrainedAt: "",
-  lastModelMetrics: {
-    samplesTrained: 2530,
-    teacherVerifiedCount: 0,
-    mae: 0.5177,
-    r2: 0.4402,
-  },
   paymentReceiver: {
     provider: "NayaPay",
-    accountName: "Muhammad Saim",
-    accountNumber: "03288537102",
+    accountName: "",
+    accountNumber: "",
     usdToPkrRate: 278,
     instructions:
       "Pay from EasyPaisa, JazzCash, NayaPay, SadaPay, any Bank App (Raast/IBFT), or Card/GPay to the active receiving account shown above, then enter your Transaction ID.",
@@ -263,11 +211,11 @@ export function selectActiveReceivingWallet(
   return (
     [...pool].sort((a, b) => b.remainingMonthPkr - a.remainingMonthPkr)[0] ||
     sorted[0] || {
-      ...DEFAULT_RECEIVING_ACCOUNTS[0],
+      id: "", accountName: "", accountNumber: "", provider: "Unavailable", enabled: false, priority: 0, dailyLimitPkr: 0, monthlyLimitPkr: 0,
       receivedTodayPkr: 0,
       receivedMonthPkr: 0,
-      remainingTodayPkr: DEFAULT_RECEIVING_ACCOUNTS[0].dailyLimitPkr,
-      remainingMonthPkr: DEFAULT_RECEIVING_ACCOUNTS[0].monthlyLimitPkr,
+      remainingTodayPkr: 0,
+      remainingMonthPkr: 0,
       limitReached: false,
     }
   );

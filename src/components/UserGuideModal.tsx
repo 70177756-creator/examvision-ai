@@ -43,7 +43,7 @@ const GUIDE_STEPS: GuideStep[] = [
       {
         heading: "2. Scan student answer sheets",
         detail:
-          "Use your phone or laptop camera (or upload photos/PDFs) to read handwritten answers automatically.",
+          "Use your phone or laptop camera (or upload photos/PDFs) and select Read with NVIDIA OCR on each reviewed page.",
       },
       {
         heading: "3. Review flagged answers",
@@ -131,7 +131,7 @@ const GUIDE_STEPS: GuideStep[] = [
       {
         heading: "Enter student details & click 'Grade Paper'",
         detail:
-          "Fill in the Student Name and Roll Number, verify the extracted answers, and press 'Grade Paper'.",
+          "Fill in the Student Name and Roll Number, verify the extracted answers, and press 'Grade Paper'. Each question saves separately. Use Resume to continue an interrupted paper. Check unscored answers and enter teacher marks if needed.",
       },
     ],
   },

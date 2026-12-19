@@ -1,0 +1,14 @@
+ml_pipeline/
+.env*
+.pgdata-neon-local/
+*.dump
+*.bak
+*.log
+.*-test.cjs
+tests/
+backups/
+uploads/
+private/
+receipts/
+student-uploads/
+*.md

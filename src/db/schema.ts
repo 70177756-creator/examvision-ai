@@ -1,20 +1,29 @@
+import type { DraftData } from "@/lib/draftContracts";
 import {
+  uuid,
   boolean,
   doublePrecision,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
 import {
   CriterionEvaluation,
+  GradingRun,
+  StructuredGradingOutput,
   RubricCriterion,
   ScannedPageRecord,
 } from "@/types/exam";
 import { GlobalAppConfig } from "@/lib/appConfig";
 
 export interface QuestionRubricJsonb {
+  markingIncrement?:number;
+  sourceNumber?:(string|null)[];
+  optionalGroup?:string|null;
+  optionalChoose?:number;
   criteria: RubricCriterion[];
   mcqOptions?: { A: string; B: string; C: string; D: string };
   correctOption?: "A" | "B" | "C" | "D";
@@ -25,6 +34,7 @@ export interface GradedAnswerEvidenceJsonb {
   criteriaResults: CriterionEvaluation[];
   feedback: string;
   gradingEngine: string;
+  assessment?: StructuredGradingOutput;
   selectedOption?: string;
 }
 
@@ -76,6 +86,7 @@ export const questions = pgTable("questions", {
 
 // 4. submissions
 export const submissions = pgTable("submissions", {
+  reviewRevision: integer("review_revision").notNull().default(0),
   id: text("id").primaryKey(),
   examId: text("exam_id")
     .notNull()
@@ -127,9 +138,10 @@ export const subscriptionRequests = pgTable("subscription_requests", {
   amountUsd: doublePrecision("amount_usd").notNull().default(0),
   amountPkr: doublePrecision("amount_pkr").notNull().default(0),
   paymentMethod: text("payment_method").notNull().default("NayaPay"),
-  receivingAccountId: text("receiving_account_id").notNull().default("recv-nayapay-1"),
+  annualBilling: boolean("annual_billing").notNull().default(false),
+  receivingAccountId: text("receiving_account_id").notNull().default(""),
   receivingProvider: text("receiving_provider").notNull().default("NayaPay"),
-  receivingAccountNumber: text("receiving_account_number").notNull().default("03288537102"),
+  receivingAccountNumber: text("receiving_account_number").notNull().default(""),
   autoRenewRequested: boolean("auto_renew_requested").notNull().default(true),
   transactionId: text("transaction_id").notNull().default(""),
   senderAccount: text("sender_account").notNull().default(""),
@@ -157,3 +169,86 @@ export const trainingSamples = pgTable("training_samples", {
   trainedInModel: boolean("trained_in_model").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const securityLimits = pgTable("security_limits", {
+  bucket: text("bucket").primaryKey(),
+  hits: integer("hits").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+export const appSessions = pgTable("app_sessions", {
+  id: uuid("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+export const privateDocuments = pgTable("private_documents", {
+  id: uuid("id").primaryKey(),
+  ownerId: text("owner_id").references(() => users.id, { onDelete: "set null" }),
+  purpose: text("purpose").notNull(),
+  mime: text("mime").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const gradingRuns = pgTable("grading_runs", {
+  id: text("id").primaryKey(),
+  ownerId: text("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  examId: text("exam_id").notNull().references(() => exams.id, { onDelete: "cascade" }),
+  submissionId: text("submission_id").references(() => submissions.id, { onDelete: "cascade" }),
+  revision: integer("revision").notNull().default(0),
+  payload: jsonb("payload").$type<GradingRun>().notNull(),
+  finished: boolean("finished").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const scanRequestResults = pgTable("scan_request_results", {
+  ownerId: text("owner_id").notNull().references(()=>users.id,{onDelete:"cascade"}),
+  requestId: uuid("request_id").notNull(),
+  responseStatus: integer("response_status"),
+  response: jsonb("response").$type<Record<string,unknown>>(),
+  createdAt: timestamp("created_at",{withTimezone:true}).notNull().defaultNow(),
+},table=>[primaryKey({columns:[table.ownerId,table.requestId]})]);
+
+export const scanPages = pgTable("scan_pages", {
+  ownerId: text("owner_id").notNull().references(()=>users.id,{onDelete:"cascade"}),
+  pageId: uuid("page_id").notNull(),
+  originalDocumentId: uuid("original_document_id").notNull().references(()=>privateDocuments.id,{onDelete:"restrict"}),
+  correctedDocumentId: uuid("corrected_document_id").references(()=>privateDocuments.id,{onDelete:"restrict"}),
+  transformations: jsonb("transformations").$type<Record<string,unknown>>().notNull().default({}),
+  quality: jsonb("quality").$type<Record<string,unknown>>().notNull().default({}),
+  exactFingerprint: text("exact_fingerprint").notNull(),
+  perceptualFingerprint: text("perceptual_fingerprint").notNull(),
+  ocrStatus: text("ocr_status").notNull().default("not_run"),
+  ocrVersion: integer("ocr_version").notNull().default(0),
+  ocrHistory: jsonb("ocr_history").$type<Record<string,unknown>[]>().notNull().default([]),
+  teacherAnswers: jsonb("teacher_answers").$type<Record<string,unknown>[]>().notNull().default([]),
+  teacherAnswersRevision: integer("teacher_answers_revision").notNull().default(0),
+  processStatus: text("process_status").notNull().default("ready"),
+  processRequestId: uuid("process_request_id"),
+  updatedAt: timestamp("updated_at",{withTimezone:true}).notNull().defaultNow(),
+},table=>[primaryKey({columns:[table.ownerId,table.pageId]})]);
+
+export const examDrafts = pgTable("exam_drafts", {
+  id: uuid("id").primaryKey(),
+  ownerId: text("owner_id").notNull().references(()=>users.id,{onDelete:"cascade"}),
+  revision: integer("revision").notNull().default(0),
+  data: jsonb("data").$type<DraftData>().notNull(),
+  updatedAt:timestamp("updated_at",{withTimezone:true}).notNull().defaultNow(),
+});
+
+export const approvedRubrics = pgTable("approved_rubrics", {
+  seriesId:uuid("series_id").notNull(),
+  examId: text("exam_id").primaryKey().references(() => exams.id, {onDelete:"restrict"}),
+  draftId: uuid("draft_id").notNull().references(() => examDrafts.id, {onDelete:"restrict"}),
+  version: integer("version").notNull(),
+  ownerId: text("owner_id").notNull().references(() => users.id, {onDelete:"restrict"}),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  digest: text("digest").notNull(),
+  approvedAt: timestamp("approved_at",{withTimezone:true}).notNull().defaultNow(),
+});
+
+export const rubricEditHistory = pgTable("rubric_edit_history", {
+  draftId: uuid("draft_id").notNull().references(()=>examDrafts.id,{onDelete:"cascade"}),
+  revision: integer("revision").notNull(),
+  teacherId: text("teacher_id").notNull().references(()=>users.id,{onDelete:"restrict"}),
+  savedAt: timestamp("saved_at",{withTimezone:true}).notNull().defaultNow(),
+  corrections: jsonb("corrections").notNull(),
+},table=>[primaryKey({columns:[table.draftId,table.revision]})]);

@@ -1,13 +1,11 @@
+import { guarded, clientKey, limit } from "@/lib/security";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, signSessionToken } from "@/lib/auth";
 import { resolveNeonAuthBaseUrl } from "@/lib/emailValidator";
 import { findOrCreateVerifiedUser } from "@/lib/upsertAuthUser";
 
 function resolvePublicOrigin(req: NextRequest): string {
-  const proto = req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "");
-  const host =
-    req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
-  return `${proto}://${host}`.replace(/\/+$/, "");
+  return req.nextUrl.origin;
 }
 
 function redirectWithNotice(origin: string, message: string): NextResponse {
@@ -36,7 +34,8 @@ async function finishSocialSignIn(
   return res;
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
+  await limit("OAUTH", clientKey(req));
   const origin = resolvePublicOrigin(req);
   const params = req.nextUrl.searchParams;
   const mode = params.get("mode");
@@ -52,7 +51,7 @@ export async function GET(req: NextRequest) {
   if (mode === "neon" || verifier) {
     const neonAuthUrl = resolveNeonAuthBaseUrl();
     const challenge = req.cookies.get("examvision_neon_challenge")?.value || "";
-    if (!neonAuthUrl || !verifier) {
+    if (!neonAuthUrl || !verifier || !challenge) {
       return redirectWithNotice(origin, "Could not complete social sign-in. Please try again.");
     }
 
@@ -76,7 +75,7 @@ export async function GET(req: NextRequest) {
         const data = await res.json();
         const email = String(data?.user?.email || "").trim().toLowerCase();
         const name = String(data?.user?.name || "").trim();
-        if (email) {
+        if (email && data.user.emailVerified === true) {
           return await finishSocialSignIn(origin, email, name);
         }
       }
@@ -118,7 +117,7 @@ export async function GET(req: NextRequest) {
         headers: { Authorization: `Bearer ${tokenData.access_token}` },
       });
       const profile = await profileRes.json();
-      if (!profile?.email) {
+      if (!profile?.email || profile.email_verified !== true) {
         return redirectWithNotice(origin, "Google account did not return an email address.");
       }
       return await finishSocialSignIn(origin, profile.email, profile.name);
@@ -157,7 +156,7 @@ export async function GET(req: NextRequest) {
         ? ghEmails.find((e: { primary?: boolean; verified?: boolean; email?: string }) => e.primary && e.verified) ||
           ghEmails.find((e: { verified?: boolean; email?: string }) => e.verified)
         : null;
-      const email = primaryVerified?.email || ghUser?.email;
+      const email = primaryVerified?.email;
       if (!email) {
         return redirectWithNotice(origin, "No verified email found on your GitHub account.");
       }
@@ -199,3 +198,5 @@ export async function GET(req: NextRequest) {
 
   return redirectWithNotice(origin, "Unsupported OAuth callback.");
 }
+
+export const GET = guarded(handleGET);

@@ -1,6 +1,6 @@
 import crypto from "crypto";
 
-const PII_SALT = process.env.PII_MASK_SALT || "examvision-pii-hmac-salt-2026";
+import { secret } from "./secrets";
 
 export interface PiiMaskResult {
   maskedText: string;
@@ -16,7 +16,7 @@ export function maskRollNumberToken(rollNumber: string): string {
   const clean = (rollNumber || "").trim().toUpperCase();
   if (!clean) return "[MASKED_ROLL_#ANON]";
   const digest = crypto
-    .createHmac("sha256", PII_SALT)
+    .createHmac("sha256", secret("PII_MASK_SALT"))
     .update(clean)
     .digest("hex")
     .slice(0, 8);
@@ -49,11 +49,19 @@ export function scrubStudentPiiForExternalAi(
     });
   }
 
-  // 2. Exact student name match (if >= 3 chars and not a common physics/math term)
-  if (studentName && studentName.trim().length >= 4) {
-    const nameRegex = new RegExp(`\\b${escapeRegExp(studentName.trim())}\\b`, "gi");
+  // Short and non-Latin names need Unicode boundaries. Treat short rolls as
+  // identifiers only when labelled so ordinary numbers in math survive.
+  if (studentRollNo && studentRollNo.trim().length < 3) {
+    masked = masked.replace(/\broll\s*(?:no\.?|number|#)?\s*[:=-]?\s*[a-z0-9]{1,2}\b/gi, () => {
+      redactions++;
+      return rollToken;
+    });
+  }
+  if (studentName?.trim()) {
+    const name = studentName.trim().split(/\s+/).map(escapeRegExp).join("\\s+");
+    const nameRegex = new RegExp("(?<![\\p{L}\\p{N}])" + name + "(?![\\p{L}\\p{N}])", "giu");
     masked = masked.replace(nameRegex, () => {
-      redactions += 1;
+      redactions++;
       return "[MASKED_CANDIDATE]";
     });
   }

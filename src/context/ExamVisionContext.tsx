@@ -4,9 +4,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { Exam, NavSection, StudentSubmission } from "@/types/exam";
 import {
   DEFAULT_APP_CONFIG,
-  DEFAULT_RECEIVING_ACCOUNTS,
   GlobalAppConfig,
-  ReceivingWalletWithUsage,
   SubscriptionPlanId,
   UserQuotaSnapshot,
 } from "@/lib/appConfig";
@@ -28,7 +26,6 @@ interface ExamVisionContextValue {
   quota: UserQuotaSnapshot | null;
   setQuota: React.Dispatch<React.SetStateAction<UserQuotaSnapshot | null>>;
   appConfig: GlobalAppConfig;
-  receivingWallets: ReceivingWalletWithUsage[];
   loading: boolean;
   selectedReviewId: string | null;
   setSelectedReviewId: (id: string | null) => void;
@@ -37,10 +34,11 @@ interface ExamVisionContextValue {
   refreshState: () => Promise<void>;
   saveExam: (exam: Exam) => Promise<Exam | null>;
   deleteExam: (examId: string) => Promise<void>;
-  updateSubmission: (submission: StudentSubmission) => Promise<void>;
+  updateSubmission: (submission: StudentSubmission) => Promise<boolean>;
   addSubmissionLocal: (submission: StudentSubmission) => void;
   requestPlanUpgrade: (payload: {
     requestedPlan: SubscriptionPlanId;
+    annual?: boolean;
     amountUsd?: number;
     amountPkr?: number;
     paymentMethod?: string;
@@ -157,16 +155,6 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [quota, setQuota] = useState<UserQuotaSnapshot | null>(null);
   const [appConfig, setAppConfig] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
-  const [receivingWallets, setReceivingWallets] = useState<ReceivingWalletWithUsage[]>(
-    DEFAULT_RECEIVING_ACCOUNTS.map((a) => ({
-      ...a,
-      receivedTodayPkr: 0,
-      receivedMonthPkr: 0,
-      remainingTodayPkr: a.dailyLimitPkr,
-      remainingMonthPkr: a.monthlyLimitPkr,
-      limitReached: false,
-    }))
-  );
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [selectedScannerExamId, setSelectedScannerExamId] = useState<string>("");
@@ -189,10 +177,8 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setExams(data.exams || []);
         setSubmissions(data.submissions || []);
         setQuota(data.quota || null);
-        if (data.appConfig) setAppConfig(data.appConfig);
-        if (Array.isArray(data.receivingWallets)) {
-          setReceivingWallets(data.receivingWallets);
-        }
+        if (data.appConfig) setAppConfig({ ...DEFAULT_APP_CONFIG, ...data.appConfig });
+
         if (data.exams?.length) {
           setSelectedScannerExamId((curr) =>
             curr && data.exams.some((e: Exam) => e.id === curr) ? curr : data.exams[0].id
@@ -212,7 +198,6 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     if (!currentUser) return;
-    fetch("/api/warmup", { cache: "no-store" }).catch(() => undefined);
     try {
       if (!localStorage.getItem(guideKey(currentUser.id))) {
         setGuideOpen(true);
@@ -280,29 +265,31 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   );
 
   const updateSubmission = useCallback(async (submission: StudentSubmission) => {
-    setSubmissions((prev) => prev.map((s) => (s.id === submission.id ? submission : s)));
-    const res = await fetch("/api/state", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "update_submission", submission }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch("/api/state", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_submission", submission }),
+      });
+      if (res.status===409){notify("This result changed elsewhere. Refresh before editing.");return false;}
+      if (!res.ok) throw new Error();
       const data = await res.json();
-      if (data.submission) {
-        setSubmissions((prev) =>
-          prev.map((s) => (s.id === data.submission.id ? data.submission : s))
-        );
-      }
+      setSubmissions(prev => prev.map(s => s.id === submission.id ? data.submission : s));
+      return true;
+    } catch {
+      notify("Unable to save changes. Please retry.");
+      return false;
     }
-  }, []);
+  }, [notify]);
 
   const addSubmissionLocal = useCallback((submission: StudentSubmission) => {
-    setSubmissions((prev) => [submission, ...prev]);
+    setSubmissions((prev) => [submission, ...prev.filter(s=>s.id!==submission.id)]);
   }, []);
 
   const requestPlanUpgrade = useCallback(
     async (payload: {
       requestedPlan: SubscriptionPlanId;
+      annual?: boolean;
       amountUsd?: number;
       amountPkr?: number;
       paymentMethod?: string;
@@ -423,6 +410,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   );
 
   const logout = useCallback(async () => {
+    sessionStorage.removeItem("examvision-scanner-draft-v1");
     await fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -456,7 +444,6 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         quota,
         setQuota,
         appConfig,
-        receivingWallets,
         loading,
         selectedReviewId,
         setSelectedReviewId,

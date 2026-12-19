@@ -1,15 +1,45 @@
-# ExamVision AI — Full-Stack Automated Exam Scanning & Rubric Grading Platform
+# ExamVision
 
-Full-stack **Next.js 15 (App Router, TypeScript, Tailwind CSS)** + **Python FastAPI ML/CV/NLP/SymPy** grading platform designed for Pakistani Board (**BISE / FBISE / FSc / Matric**) and AP STEM assessments.
+Teachers can turn question papers and official solutions into versioned marking schemes, review scanned student answers and publish marksheets. The application uses Next.js, TypeScript, PostgreSQL, private Blob storage and NVIDIA. No Python service or training job is required.
 
-## Key Features
-- **Continuous Camera Page Scanner**: Mobile-friendly rear-camera viewfinder (`getUserMedia`) with real-time `160×120` frame-diff motion & 2D Laplacian sharpness stability detection (~1s steady hold auto-capture, green flash, page counter, anti-duplicate page-flip lock, plus Image & multi-page PDF fallback upload).
-- **Exam & Granular Rubric Manager**: Create exams with **MCQ**, **Fill-in-the-Blank**, **Short Answer**, and **Math / Symbolic (SymPy)** questions, each with exact criterion mark weights.
-- **Deterministic AI Grading & `< 80%` Human Review Queue**: Routes low-confidence (`< 80%`) items to a dedicated **Needs Review** tab with editable OCR text, AI re-grading, toggleable rubric criteria, and score overrides.
-- **Student PII Roll-Number Masking**: Automatically scrubs and HMAC-pseudonymizes student roll numbers, candidate names, CNICs, and emails before any external AI / VLM API request.
-- **Neon Serverless PostgreSQL + Drizzle ORM**: Persists `users`, `exams`, `questions`, `submissions`, and `graded_answers` (`JSONB` rubrics & evidence), with automatic zero-config in-memory fallback on Vercel when `DATABASE_URL` is not yet configured.
-- **Class Analytics & Branded Exports**: Real-time score distribution charts, difficult-question leaderboards, branded PDF marksheets (`logo.png`), and multi-sheet Excel (`.xlsx`) class result sheets.
+## Start locally
 
-## Deploying on Vercel
-1. Import this repository in **Vercel** and click **Deploy** (works immediately out-of-the-box with zero required environment variables using the built-in in-memory fallback).
-2. *(Optional)* When ready for persistent cloud storage, add `DATABASE_URL` (Neon Serverless PostgreSQL) and `AUTH_SECRET` under **Vercel Project Settings -> Environment Variables**.
+Use Node.js 22 and npm. Run npm.cmd ci in the directory containing package.json. Copy .env.example to .env.local only if you have no existing local settings. Supply independent AUTH_SECRET and PII_MASK_SALT values, then run npm.cmd run dev.
+
+Leave all database URLs unset to use local PGlite. Check inherited variables and .env too. A configured database URL takes precedence. For offline development use the storage doubles in the test suites. Never point local upload tests at production. Automated tests use disposable databases, synthetic inputs and mocked providers.
+
+## Production
+
+The existing project is `examvision-ai` at [examvision.saimsandhu.me](https://examvision.saimsandhu.me). Keep `EXAMVISION_ENV=production`, the dedicated Neon URL and the private `unstructured` store connection scoped to Production. Use `EXAMVISION_SCANS_STORE_ID` with Vercel runtime OIDC. The store ID selects the store. It grants no access by itself. A dedicated private token is supported only with the store ID unset.
+
+The production schema already includes migrations 0000 through 0009. Verify it with the read-only catalog check in the [production runbook](DEPLOYMENT_GUIDE.md). Protect the existing backup branch and all unrelated tables in this shared database.
+
+The private Vercel schedule `cleanup-expired-auth` runs daily at 03:00 UTC. It removes expired ExamVision sessions and email OTPs in a single transaction.
+
+## Teacher workflow
+
+1. Import a question paper and an official solution. Review each page. Complete missing questions and criteria manually if extraction fails.
+2. Match solutions, assign marks and increments, set optional groups, resolve warnings, save and validate. Approve explicitly. Make subsequent changes in a new version.
+3. Select an approved exam, identify the student and capture or upload pages. Review duplicate warnings and page order. Save rotation before choosing crop corners.
+4. Crop visible identifiers out before using **Read with NVIDIA OCR**. Confirm corrected transcriptions and mappings or enter answers manually. Manual overrides take precedence until restored. Save mappings before leaving the scanner.
+5. Select required optional answers. Check blanks and confirm grading. Resume interrupted runs and use teacher marks when provider dispatch is uncertain.
+6. Review deductions, save overrides and explicitly approve the paper. Download a student PDF from review or use analytics for class PDF and Excel exports.
+
+## Verify in PowerShell
+
+```powershell
+foreach ($suite in 'grader','security','deployment-config','cleanup','integration','documents','approval','scanner','image','scan-processing','answer-mapping','vision-mapping') {
+  npm.cmd run "test:$suite"
+  if ($LASTEXITCODE) { throw "Failed $suite" }
+}
+npx.cmd tsc --noEmit
+npm.cmd run build
+node scripts/check-release-traces.mjs
+node scripts/rehearse-release.mjs
+npm.cmd audit
+git diff --check
+```
+
+Keep live-test flags unset. For browser coverage install playwright-core in a temporary directory, set NODE_PATH to its node_modules and EXAMVISION_TEST_CHROME to the Chrome executable before test:approval. The browser routes use local handlers.
+
+See the [deployment guide](DEPLOYMENT_GUIDE.md) and [release report](FINAL_RELEASE_READINESS_REPORT.md). Keep the repository private pending historical security review.

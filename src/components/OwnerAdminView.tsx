@@ -41,7 +41,7 @@ import {
   useVintraRiseIn,
 } from "@/lib/motion";
 
-type AdminTab = "database" | "requests" | "training" | "settings";
+type AdminTab = "database" | "requests" | "settings";
 type DbTableName =
   | "users"
   | "exams"
@@ -172,7 +172,6 @@ export function OwnerAdminView() {
   const [configDraft, setConfigDraft] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
-  const [trainingBusy, setTrainingBusy] = useState(false);
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
 
   const [editingRow, setEditingRow] = useState<{
@@ -180,10 +179,10 @@ export function OwnerAdminView() {
     data: Record<string, unknown>;
   } | null>(null);
 
-  // Sync Owner Console sub-tabs (`requests`, `training`, `database`, `settings`) with browser/mobile Back button
+  // Sync Owner Console sub-tabs (`requests`, `database`, `settings`) with browser/mobile Back button
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const validTabs: AdminTab[] = ["requests", "training", "database", "settings"];
+    const validTabs: AdminTab[] = ["requests", "database", "settings"];
     const params = new URLSearchParams(window.location.search);
     const urlAdminTab = params.get("adminTab") as AdminTab | null;
     if (urlAdminTab && validTabs.includes(urlAdminTab)) {
@@ -351,7 +350,7 @@ export function OwnerAdminView() {
       monthlyLimitPkr: Math.max(1000, Number(acc.monthlyLimitPkr || 200000)),
     }));
     const firstEnabled =
-      normalizedAccounts.find((a) => a.enabled) || normalizedAccounts[0];
+      normalizedAccounts.find((a) => a.enabled) || normalizedAccounts[0] || nextCfg.paymentReceiver;
     const syncedCfg: GlobalAppConfig = {
       ...nextCfg,
       receivingAccounts: normalizedAccounts,
@@ -429,8 +428,8 @@ export function OwnerAdminView() {
         {
           id: `recv-custom-${Date.now().toString(36)}`,
           provider: "SadaPay",
-          accountName: configDraft.paymentReceiver.accountName || "Muhammad Saim",
-          accountNumber: configDraft.paymentReceiver.accountNumber || "03288537102",
+          accountName: configDraft.paymentReceiver.accountName || "",
+          accountNumber: configDraft.paymentReceiver.accountNumber || "",
           ibanOrNote: `Auto-failover #${nextNum} · Raast / IBFT / Wallet`,
           checkoutUrl: "",
           dailyLimitPkr: 50000,
@@ -488,45 +487,6 @@ export function OwnerAdminView() {
     }
   };
 
-  const handleTrainModelNow = async () => {
-    setTrainingBusy(true);
-    try {
-      const res = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "train_model_now" }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        notify(data.message || "Model training completed on user-shared data!");
-        await Promise.all([fetchAdminData(), refreshState()]);
-      }
-    } finally {
-      setTrainingBusy(false);
-    }
-  };
-
-  const handleExportTrainingJsonl = () => {
-    const samples = adminData?.tables.trainingSamples || [];
-    const lines = samples.map((s) =>
-      JSON.stringify({
-        question_type: s.questionType,
-        question: s.questionPrompt,
-        reference_answer: s.referenceAnswer,
-        student_answer: s.sanitizedStudentAnswer,
-        normalized_score: s.normalizedScore,
-        teacher_verified: s.teacherVerified,
-      })
-    );
-    const blob = new Blob([lines.join("\n")], { type: "application/jsonl" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `examvision_user_training_data_${new Date().toISOString().slice(0, 10)}.jsonl`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify(`Exported ${samples.length} anonymized training records (.jsonl).`);
-  };
 
   const tables = adminData?.tables;
   const totalUsers = tables?.users.length ?? 0;
@@ -566,11 +526,6 @@ export function OwnerAdminView() {
   const animUsers = useAnimatedNumber(totalUsers, 650, 0);
   const animPaid = useAnimatedNumber(paidUsers, 650, 0);
   const animPkr = useAnimatedNumber(approvedRevenuePkr, 750, 0);
-  const animSamples = useAnimatedNumber(
-    2530 + (tables?.trainingSamples.length ?? 0),
-    750,
-    0
-  );
 
   const liveWalletsWithUsage: ReceivingWalletWithUsage[] = useMemo(() => {
     const usageMap = new Map(
@@ -647,14 +602,13 @@ export function OwnerAdminView() {
             <h2 className="font-headline text-lg font-bold">Owner Control Center</h2>
             <p className="text-xs text-light-on-surface-variant">
               {zeroAdmins
-                ? "No owner account has been claimed yet. Activate Owner access below."
-                : "Enter your Owner Access Key (AUTH_SECRET) to unlock database & app controls."}
+                ? "No owner account has been claimed yet. Enter the separate owner access code."
+                : "Enter your Owner Access Key to unlock database & app controls."}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleClaimOwner} className="flex flex-col gap-3">
-          {!zeroAdmins && (
             <input
               type="password"
               required
@@ -663,7 +617,6 @@ export function OwnerAdminView() {
               placeholder="Enter Owner Access Key..."
               className="px-3.5 py-2.5 rounded border border-light-outline-variant text-sm"
             />
-          )}
           {claimError && (
             <p className="text-xs text-light-error bg-red-50 border border-red-200 px-3 py-2 rounded">
               {claimError}
@@ -717,39 +670,6 @@ export function OwnerAdminView() {
           </span>
         </article>
 
-        <article
-          data-vintra-rise
-          data-vintra-delay="120"
-          className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Model &amp; DB Cost</span>
-            <DollarSign className="w-4 h-4 text-light-emerald" />
-          </div>
-          <p className="font-headline text-3xl font-bold text-light-emerald tabular-nums">
-            $0.00
-          </p>
-          <span className="text-[11px] text-light-on-surface-variant">
-            Self-Trained Model · DB {estDbMb} / 512 MB free
-          </span>
-        </article>
-
-        <article
-          data-vintra-rise
-          data-vintra-delay="180"
-          className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col gap-2"
-        >
-          <div className="flex items-center justify-between text-xs font-semibold text-light-on-surface-variant">
-            <span>Model Training Corpus</span>
-            <BrainCircuit className="w-4 h-4 text-light-primary" />
-          </div>
-          <p className="font-headline text-3xl font-bold tabular-nums">
-            {Number(animSamples).toLocaleString()}
-          </p>
-          <span className="text-[11px] text-light-primary font-semibold">
-            {configDraft.continualTrainingMode ? "Training Mode: LIVE" : "Training Paused"}
-          </span>
-        </article>
       </section>
 
       {/* Sub-Navigation Bar */}
@@ -777,18 +697,6 @@ export function OwnerAdminView() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("training")}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded text-xs sm:text-sm font-semibold transition-colors ${
-              activeTab === "training"
-                ? "bg-light-primary text-white"
-                : "bg-light-surface-container-low text-light-on-surface hover:bg-light-surface-container"
-            }`}
-          >
-            <BrainCircuit className="w-4 h-4" />
-            <span>Model Training Mode</span>
-          </button>
 
           <button
             type="button"
@@ -856,12 +764,10 @@ export function OwnerAdminView() {
                 2. Grading Model Cost
               </span>
               <p className="text-base font-bold text-white">
-                {configDraft.preferSelfTrainedModelOnly
-                  ? "Self-Trained ExamVision Model ($0.00)"
-                  : "Hybrid Self-Trained + External API"}
+                NVIDIA
               </p>
               <span className="text-[11px] text-sidebar-muted">
-                Using our own Kaggle GPU-trained model means $0 per-paper grading token fees.
+                Check provider usage and limits in your NVIDIA account.
               </span>
             </div>
 
@@ -1224,7 +1130,7 @@ export function OwnerAdminView() {
                           <strong>Received In:</strong>{" "}
                           <span className="font-semibold text-light-emerald">
                             {req.receivingProvider || "NayaPay"} (
-                            {req.receivingAccountNumber || "03288537102"})
+                            {req.receivingAccountNumber || ""})
                           </span>
                         </span>
                         {req.senderAccount && (
@@ -1247,7 +1153,7 @@ export function OwnerAdminView() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {req.receiptUrl && (
+                      {req.receiptUrl?.startsWith("/api/files/") && (
                         <button
                           type="button"
                           onClick={() => setReceiptPreviewUrl(req.receiptUrl)}
@@ -1297,221 +1203,6 @@ export function OwnerAdminView() {
         </div>
       )}
 
-      {/* TAB 2: Continual Model Training Studio (Learn from User-Shared Data) */}
-      {activeTab === "training" && tables && (
-        <div className="flex flex-col gap-5">
-          <section
-            data-vintra-rise
-            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-5"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-light-outline-variant pb-4">
-              <div className="flex flex-col gap-1 max-w-2xl">
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-light-emerald text-xs font-bold">
-                    {configDraft.continualTrainingMode
-                      ? "● Training Mode Active"
-                      : "○ Training Mode Paused"}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-light-secondary-container text-light-primary text-xs font-bold">
-                    {configDraft.preferSelfTrainedModelOnly
-                      ? "Self-Trained Model Only ($0 Cost)"
-                      : "Hybrid Mode"}
-                  </span>
-                </div>
-                <h3 className="font-headline text-lg font-bold text-light-on-surface">
-                  Continual Learning from User-Shared &amp; Teacher-Verified Papers
-                </h3>
-                <p className="text-xs text-light-on-surface-variant leading-relaxed">
-                  Every graded paper — and every teacher mark correction or approval — is
-                  automatically stripped of student names &amp; roll numbers and added to
-                  your training dataset to continuously sharpen grading accuracy.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleExportTrainingJsonl}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded border border-light-outline-variant bg-white hover:bg-light-surface-container-low text-xs font-semibold"
-                >
-                  <Download className="w-4 h-4 text-light-primary" />
-                  <span>Export Dataset (.jsonl)</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={trainingBusy}
-                  onClick={handleTrainModelNow}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-xs sm:text-sm font-semibold shadow-sm disabled:opacity-60"
-                >
-                  {trainingBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-4 h-4" />
-                  )}
-                  <span>
-                    {trainingBusy
-                      ? "Training Live Model..."
-                      : "Train Model Now on User Data"}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Training Controls & Live Metrics */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-4 rounded border border-light-outline-variant bg-light-surface-container-low flex flex-col gap-3">
-                <label className="inline-flex items-start gap-2.5 text-xs font-semibold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={configDraft.continualTrainingMode}
-                    onChange={(e) => {
-                      const next = {
-                        ...configDraft,
-                        continualTrainingMode: e.target.checked,
-                      };
-                      setConfigDraft(next);
-                      handleSaveAppConfig(
-                        next,
-                        e.target.checked
-                          ? "Continual Training Mode enabled!"
-                          : "Continual Training Mode paused."
-                      );
-                    }}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong>Continual Training Mode (Recommended):</strong> Automatically
-                    collect anonymized answers &amp; teacher mark overrides to train and
-                    calibrate our model.
-                  </span>
-                </label>
-
-                <label className="inline-flex items-start gap-2.5 text-xs font-semibold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={configDraft.preferSelfTrainedModelOnly}
-                    onChange={(e) => {
-                      const next = {
-                        ...configDraft,
-                        preferSelfTrainedModelOnly: e.target.checked,
-                      };
-                      setConfigDraft(next);
-                      handleSaveAppConfig(
-                        next,
-                        e.target.checked
-                          ? "Switched to 100% Self-Trained Model ($0 external grading cost)!"
-                          : "Enabled optional external LLM rationale."
-                      );
-                    }}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    <strong>Use Our Self-Trained Model Only ($0 Token Cost):</strong> Run
-                    grading strictly on our own trained ML model without paying external
-                    LLM grading APIs.
-                  </span>
-                </label>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
-                    User Samples Collected
-                  </span>
-                  <span className="font-headline text-2xl font-bold tabular-nums">
-                    {tables.trainingSamples.length}
-                  </span>
-                  <span className="text-[10px] text-light-emerald font-semibold">
-                    {tables.trainingSamples.filter((s) => s.teacherVerified).length}{" "}
-                    teacher-verified
-                  </span>
-                </div>
-
-                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
-                    Model Error (MAE)
-                  </span>
-                  <span className="font-headline text-2xl font-bold tabular-nums">
-                    {configDraft.lastModelMetrics?.mae?.toFixed(3) ?? "0.518"}
-                  </span>
-                  <span className="text-[10px] text-light-on-surface-variant">
-                    Lower is better
-                  </span>
-                </div>
-
-                <div className="p-3.5 rounded border border-light-outline-variant bg-white flex flex-col justify-between">
-                  <span className="text-[11px] font-semibold text-light-on-surface-variant">
-                    Model Fit (R²)
-                  </span>
-                  <span className="font-headline text-2xl font-bold tabular-nums">
-                    {configDraft.lastModelMetrics?.r2?.toFixed(3) ?? "0.440"}
-                  </span>
-                  <span className="text-[10px] text-light-primary font-semibold">
-                    2,530 base + user data
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Latest Anonymized User-Shared Training Samples */}
-            <div className="flex flex-col gap-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-                Recent Anonymized User Training Samples ({tables.trainingSamples.length})
-              </h4>
-              {tables.trainingSamples.length === 0 ? (
-                <p className="text-xs text-light-on-surface-variant py-4 text-center bg-light-surface rounded border border-light-outline-variant">
-                  Training Mode is active! As soon as teachers grade or approve papers,
-                  anonymized training pairs will appear here automatically.
-                </p>
-              ) : (
-                <div className="overflow-x-auto border border-light-outline-variant rounded">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
-                      <tr>
-                        <th className="px-3 py-2">Type</th>
-                        <th className="px-3 py-2">Question</th>
-                        <th className="px-3 py-2">Anonymized Student Answer</th>
-                        <th className="px-3 py-2">Score</th>
-                        <th className="px-3 py-2">Quality</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-light-outline-variant">
-                      {tables.trainingSamples.slice(0, 12).map((ts) => (
-                        <tr key={ts.id}>
-                          <td className="px-3 py-2 font-mono font-bold">
-                            {ts.questionType}
-                          </td>
-                          <td className="px-3 py-2 max-w-[200px] truncate">
-                            {ts.questionPrompt}
-                          </td>
-                          <td className="px-3 py-2 max-w-[260px] truncate">
-                            {ts.sanitizedStudentAnswer}
-                          </td>
-                          <td className="px-3 py-2 font-mono">
-                            {ts.awardedMarks}/{ts.maxMarks}
-                          </td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                ts.teacherVerified
-                                  ? "bg-emerald-100 text-light-emerald"
-                                  : "bg-light-surface-container text-light-on-surface-variant"
-                              }`}
-                            >
-                              {ts.teacherVerified ? "Teacher Verified (3x weight)" : "Auto Graded"}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </section>
-        </div>
-      )}
 
       {/* TAB 3: Live Database Explorer & Direct Row Editor */}
       {activeTab === "database" && tables && (

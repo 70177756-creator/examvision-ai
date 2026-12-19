@@ -1,5 +1,6 @@
 "use client";
 
+import {ExamDraftView} from "./ExamDraftView";
 import React, { useState } from "react";
 import {
   Check,
@@ -39,8 +40,10 @@ function makeStarterQuestion(): ExamQuestion {
 }
 
 export function ExamManagerView() {
+  const [importing, setImporting] = useState(false);
   const {
     exams,
+    refreshState,
     saveExam,
     deleteExam,
     setActiveSection,
@@ -201,9 +204,9 @@ export function ExamManagerView() {
         questions: questions.map((q, idx) => ({
           ...q,
           number: idx + 1,
-          rubricCriteria: q.rubricCriteria.map((c, cIdx) => ({
+          rubricCriteria: q.rubricCriteria.map(c => ({
             ...c,
-            description: c.description.trim() || `Marking point #${cIdx + 1}`,
+            description: c.description.trim(),
           })),
         })),
       };
@@ -225,11 +228,18 @@ export function ExamManagerView() {
     }
   };
 
+  if (importing) return <ExamDraftView onApproved={refreshState} onScan={async id=>{
+    await refreshState();
+    setSelectedScannerExamId(id);
+    setActiveSection("live-scanner");
+  }} onClose={() => { setImporting(false); void refreshState(); }} />;
+
   return (
     <div className="flex flex-col gap-6">
       {/* Top Exam Switcher & Action Buttons */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setImporting(true)} className="rounded bg-light-primary px-4 py-2 text-sm font-semibold text-white">Import documents</button>
           {exams.map((ex) => (
             <button
               key={ex.id}
@@ -241,7 +251,7 @@ export function ExamManagerView() {
                   : "bg-light-surface-container-low text-light-on-surface border-light-outline-variant hover:bg-light-surface-container"
               }`}
             >
-              {ex.title}
+              {ex.title}{ex.approval ? " v"+ex.approval.version : ""}
             </button>
           ))}
           <button
@@ -259,7 +269,7 @@ export function ExamManagerView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {selectedId !== "new" && (
+          {selectedId !== "new" && !existingExam?.approval && (
             <button
               type="button"
               onClick={handleDeleteCurrentExam}
@@ -271,12 +281,12 @@ export function ExamManagerView() {
           )}
           <button
             type="button"
-            disabled={saving}
+            disabled={saving||!!existingExam?.approval}
             onClick={handleSaveExam}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-white hover:bg-light-primary-container text-sm font-semibold shadow-sm disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
-            <span>{saving ? "Saving..." : "Save Exam"}</span>
+            <span>{existingExam?.approval ? "Approved v"+existingExam.approval.version+" - revise in Import documents" : saving ? "Saving..." : "Save Exam"}</span>
           </button>
           {selectedId !== "new" && (
             <button
@@ -294,6 +304,8 @@ export function ExamManagerView() {
         </div>
       </section>
 
+      {existingExam?.approval && <p>Approved version {existingExam.approval.version}. Open Import documents to create a revision.</p>}
+      <fieldset className="grid gap-6 min-w-0" disabled={!!existingExam?.approval}>
       {/* Exam Details Card */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="md:col-span-2 flex flex-col gap-1">
@@ -600,6 +612,7 @@ export function ExamManagerView() {
           </article>
         ))}
       </section>
+      </fieldset>
     </div>
   );
 }
