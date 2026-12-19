@@ -1,6 +1,8 @@
 "use client";
 
 import { GradingPanel, useGrading } from "./GradingProgress";
+import { GradingPipeline } from "./GradingPipeline";
+import { buildReviewPipeline } from "@/lib/pipelineState";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -225,6 +227,22 @@ export function ReviewQueueView() {
 
   return (
     <div className="flex flex-col gap-5">
+      {activeSub && (
+        <GradingPipeline
+          title="Submission Review Pipeline"
+          subtitle={`${activeSub.studentName} (${activeSub.rollNumber}) · ${activeExam?.title || "Examination"}`}
+          stages={buildReviewPipeline({
+            submission: activeSub,
+            exam: activeExam,
+            regradingBusy: grading.busy,
+            regradingError: grading.error,
+          })}
+          onAction={(kind) => {
+            if (kind === "approve_paper") void handleApprovePaper();
+            if (kind === "open_results") setActiveSection("analytics");
+          }}
+        />
+      )}
       {/* Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-3 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">

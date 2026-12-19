@@ -1,6 +1,8 @@
 "use client";
 
 import {ExamDraftView} from "./ExamDraftView";
+import { GradingPipeline } from "./GradingPipeline";
+import { buildExamPrepPipeline } from "@/lib/pipelineState";
 import React, { useState } from "react";
 import {
   Check,
@@ -236,6 +238,18 @@ export function ExamManagerView() {
 
   return (
     <div className="flex flex-col gap-6">
+      <GradingPipeline
+        title="Exam Preparation & Grading Pipeline"
+        subtitle={existingExam ? `${existingExam.title} · ${existingExam.subject}` : "Create or import an exam to start"}
+        stages={buildExamPrepPipeline({ exam: existingExam })}
+        onAction={(kind) => {
+          if (kind === "upload_papers") setImporting(true);
+          if (kind === "scan_papers" && existingExam) {
+            setSelectedScannerExamId(existingExam.id);
+            setActiveSection("live-scanner");
+          }
+        }}
+      />
       {/* Top Exam Switcher & Action Buttons */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">

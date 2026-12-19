@@ -1,6 +1,8 @@
 "use client";
 
 import { GradingPanel, useGrading } from "./GradingProgress";
+import { GradingPipeline } from "./GradingPipeline";
+import { buildScannerPipeline } from "@/lib/pipelineState";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -1274,6 +1276,47 @@ export function LiveScannerView() {
   }
 
   return (
+    <div className="flex flex-col gap-5">
+      <GradingPipeline
+        title="Scan & Grade Pipeline"
+        subtitle={
+          currentExam
+            ? `${currentExam.title}${studentName ? ` · ${studentName}` : ""}`
+            : "Select an approved exam to begin scanning"
+        }
+        stages={buildScannerPipeline({
+          exam: currentExam,
+          scannedPages,
+          pagesConfirmed,
+          ocrBusy: ocrPageId !== null,
+          uploadError:
+            (cameraCaptureFailure ? "Camera capture failed. Retry capture." : null) ||
+            uploadFailures[0]?.message ||
+            quotaAlert,
+          gradingProgress: grading.progress,
+          gradingBusy: grading.busy,
+          gradingError: grading.error,
+        })}
+        onAction={(kind) => {
+          if (kind === "approve_rubric") setActiveSection("create-exam");
+          if (kind === "approve_paper") setActiveSection("grading-review");
+          if (kind === "open_results") setActiveSection("analytics");
+          if (
+            (kind === "resume_grading" || kind === "retry_grading") &&
+            grading.progress
+          ) {
+            const target = grading.progress.items.find(
+              (i) => i.state === "failed" || i.state === "pending"
+            );
+            void grading.run({
+              runId: grading.progress.runId,
+              revision: grading.progress.revision,
+              questionId: target?.question.id,
+              mode: target ? "step" : "finish",
+            });
+          }
+        }}
+      />
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left 7 Cols: Camera Viewfinder + Photo/PDF Upload */}
       <section className="min-w-0 lg:col-span-7 flex flex-col gap-4">
@@ -2247,6 +2290,7 @@ export function LiveScannerView() {
           </span>
         </div>
       </section>
+    </div>
     </div>
   );
 }

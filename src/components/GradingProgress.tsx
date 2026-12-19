@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GradingProgress, StudentSubmission } from "@/types/exam";
+import { GradingPipeline } from "./GradingPipeline";
+import { buildGradingRunPipeline } from "@/lib/pipelineState";
 
 type Command = Record<string, unknown>;
 
@@ -90,9 +92,26 @@ export function GradingPanel({
   const scored = progress?.items.filter((i) => i.result).length ?? 0;
   return (
     <div
-      className="space-y-2 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3 text-sm"
+      className="space-y-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3 text-sm"
       aria-live="polite"
     >
+      <GradingPipeline
+        compact
+        title="Live AI Grading Run"
+        subtitle={progress ? `${progress.studentName} · ${scored} of ${progress.items.length} questions scored` : "Preparing grading run"}
+        stages={buildGradingRunPipeline({ progress, busy, error })}
+        onAction={(kind) => {
+          if ((kind === "resume_grading" || kind === "retry_grading") && progress) {
+            const target = progress.items.find((i) => i.state === "failed" || i.state === "pending");
+            void run({
+              runId: progress.runId,
+              revision: progress.revision,
+              questionId: target?.question.id,
+              mode: target ? "step" : "finish",
+            });
+          }
+        }}
+      />
       {error && (
         <p role="alert" className="text-light-error">
           {error}

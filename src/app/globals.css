@@ -100,6 +100,66 @@ body {
   pointer-events: none;
 }
 
+@keyframes evPipelineGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.35), 0 4px 16px -4px rgba(79, 70, 229, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.28), 0 8px 22px -4px rgba(37, 99, 235, 0.32);
+  }
+}
+
+@keyframes evParticleMoveX {
+  0% {
+    transform: translateX(-4px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+}
+
+@keyframes evParticleMoveY {
+  0% {
+    transform: translateY(-4px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+}
+
+.ev-pipeline-active {
+  animation: evPipelineGlow 2.2s var(--ease) infinite;
+}
+
+.ev-particle-x {
+  animation: evParticleMoveX 1.5s linear infinite;
+}
+
+.ev-particle-x-delay {
+  animation: evParticleMoveX 1.5s linear 0.75s infinite;
+}
+
+.ev-particle-y {
+  animation: evParticleMoveY 1.5s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -109,7 +169,14 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .vintra-ping-dot::after {
+  .vintra-ping-dot::after,
+  .ev-particle-x,
+  .ev-particle-x-delay,
+  .ev-particle-y {
     display: none !important;
+  }
+  .ev-pipeline-active {
+    animation: none !important;
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.4) !important;
   }
 }

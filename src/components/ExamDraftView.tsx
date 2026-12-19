@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { RubricEditor } from "./RubricEditor";
+import { GradingPipeline } from "./GradingPipeline";
+import { buildExamPrepPipeline } from "@/lib/pipelineState";
 import type { DraftView } from "@/lib/draftMatching";
 
 const steps = [
@@ -132,6 +134,22 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
           Back to examinations
         </button>
       </header>
+      <GradingPipeline
+        title="Exam Preparation Pipeline"
+        subtitle={draft ? ((draft as { examTitle?: string }).examTitle || "Active examination draft") : "Upload question paper and official solution to begin"}
+        stages={buildExamPrepPipeline({ draft, step, busy, message, error, dirty })}
+        onAction={(kind) => {
+          if (kind === "retry_extract" && draft) {
+            const failed = draft.pages.find((p) => p.state === "failed");
+            if (failed) void run(() => processPages(draft, failed.id));
+          } else if (kind === "scan_papers" && draft && onScan) {
+            const targetId = (draft as { approvedExamId?: string }).approvedExamId || draft.examDraftId;
+            void onScan(targetId);
+          } else if (kind === "upload_papers") {
+            setStep(2);
+          }
+        }}
+      />
       <ol className="grid grid-cols-1 sm:grid-cols-5 gap-1">
         {steps.map((name, i) => (
           <li
