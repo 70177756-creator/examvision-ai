@@ -3,6 +3,7 @@ const assert=require("node:assert/strict");
 const config=require("../src/lib/deploymentConfig");
 const db=require("../src/db");
 const blob=require("../src/lib/blobStorage");
+const { resolveNeonAuthBaseUrl } = require("../src/lib/emailValidator");
 
 const names=["VERCEL_ENV","VERCEL_OIDC_TOKEN","EXAMVISION_SCANS_STORE_ID","EXAMVISION_SCANS_WEBHOOK_PUBLIC_KEY","BLOB_STORE_ID","BLOB_READ_WRITE_TOKEN","EXAMVISION_ENV","EXAMVISION_DB_DATABASE_URL","EXAMVISION_DB_POSTGRES_URL","DATABASE_URL","POSTGRES_URL","EXAMVISION_PRIVATE_READ_WRITE_TOKEN","VERCEL","NODE_ENV"];
 function isolated(values,run){
@@ -13,6 +14,18 @@ function isolated(values,run){
     for(const k of names)if(prior[k]===undefined)delete process.env[k];else process.env[k]=prior[k];
   }
 }
+test("Neon integration auth base takes precedence over the derived database endpoint",()=>{
+  const prior=process.env;
+  try {
+    process.env={
+      EXAMVISION_DB_DATABASE_URL:"postgresql://example.neon.tech/db",
+      EXAMVISION_DB_NEON_AUTH_BASE_URL:"https://auth.invalid/db/auth/",
+    };
+    assert.equal(resolveNeonAuthBaseUrl(),"https://auth.invalid/db/auth");
+    process.env.NEON_AUTH_BASE_URL="https://explicit.invalid/auth";
+    assert.equal(resolveNeonAuthBaseUrl(),"https://explicit.invalid/auth");
+  } finally {process.env=prior;}
+});
 test("deployed preview requires dedicated database and private storage settings",()=>{
   isolated({EXAMVISION_ENV:"preview",NODE_ENV:"production"},()=>{
     assert.throws(config.validateDeploymentConfig,/configuration is missing/);

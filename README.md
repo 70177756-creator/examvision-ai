@@ -12,7 +12,9 @@ Leave all database URLs unset to use local PGlite. Check inherited variables and
 
 The existing project is `examvision-ai` at [examvision.saimsandhu.me](https://examvision.saimsandhu.me). Keep `EXAMVISION_ENV=production`, the dedicated Neon URL and the private `unstructured` store connection scoped to Production. Use `EXAMVISION_SCANS_STORE_ID` with Vercel runtime OIDC. The store ID selects the store. It grants no access by itself. A dedicated private token is supported only with the store ID unset.
 
-**Release hold.** Rotate historically exposed signing and masking settings, verify a recoverable backup, complete the pending schema upgrade and confirm Vercel settings before updating main. Follow [the production runbook](DEPLOYMENT_GUIDE.md). Keep the repository private.
+The production schema already includes migrations 0000 through 0009. Verify it with the read-only catalog check in the [production runbook](DEPLOYMENT_GUIDE.md). Protect the existing backup branch and all unrelated tables in this shared database.
+
+The private Vercel schedule `cleanup-expired-auth` runs daily at 03:00 UTC. It removes expired ExamVision sessions and email OTPs in a single transaction.
 
 ## Teacher workflow
 
@@ -26,7 +28,7 @@ The existing project is `examvision-ai` at [examvision.saimsandhu.me](https://ex
 ## Verify in PowerShell
 
 ```powershell
-foreach ($suite in 'grader','security','deployment-config','integration','documents','approval','scanner','image','scan-processing','answer-mapping','vision-mapping') {
+foreach ($suite in 'grader','security','deployment-config','cleanup','integration','documents','approval','scanner','image','scan-processing','answer-mapping','vision-mapping') {
   npm.cmd run "test:$suite"
   if ($LASTEXITCODE) { throw "Failed $suite" }
 }

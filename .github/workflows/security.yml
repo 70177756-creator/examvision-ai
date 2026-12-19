@@ -29,6 +29,7 @@ jobs:
       - run: npm run test:grader
       - run: npm run test:security
       - run: npm run test:deployment-config
+      - run: npm run test:cleanup
       - run: npm run test:integration
       - run: npm run test:documents
       - run: npm run test:approval

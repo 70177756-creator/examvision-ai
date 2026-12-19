@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "test:cleanup": "esbuild tests/cleanup.test.cts --bundle --platform=node --packages=external --alias:@/db=./tests/cleanupDb.cts --outfile=.cleanup-test.cjs && node --test .cleanup-test.cjs",
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
@@ -27,6 +28,7 @@
     "@neondatabase/serverless": "^1.2.2",
     "@vercel/blob": "^3.0.0",
     "@vercel/oidc": "6.0.4",
+    "@vercel/schedules": "^0.1.0",
     "bcryptjs": "^3.0.3",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
@@ -58,6 +60,7 @@
   },
   "overrides": {
     "postcss": "$postcss",
+    "zod": "$zod",
     "@esbuild-kit/core-utils": {
       "esbuild": "0.25.12"
     }

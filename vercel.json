@@ -5,5 +5,20 @@
       "refactor/llm-only-architecture": false,
       "release/production-candidate": false
     }
+  },
+  "functions": {
+    "src/app/api/schedules/cleanup/route.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "cleanup-expired-auth": {
+      "schedule": "0 3 * * *",
+      "function": "api/schedules/cleanup"
+    }
   }
 }
