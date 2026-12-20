@@ -2,6 +2,7 @@
 
 import { GradingPanel, useGrading } from "./GradingProgress";
 import { GradingPipeline } from "./GradingPipeline";
+import { BatchStudentGrader } from "./BatchStudentGrader";
 import { buildScannerPipeline } from "@/lib/pipelineState";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -1322,6 +1323,7 @@ export function LiveScannerView() {
             void grading.run({runId: grading.progress.runId, mode:"status"});
         }}
       />
+      {currentExam && <BatchStudentGrader exam={currentExam} />}
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left 7 Cols: Camera Viewfinder + Photo/PDF Upload */}
       <section className="min-w-0 lg:col-span-7 flex flex-col gap-4">

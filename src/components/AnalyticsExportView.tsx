@@ -50,9 +50,10 @@ export function AnalyticsExportView() {
 
   const filteredSubs = useMemo(
     () =>
-      selectedExamFilter === "all"
+      (selectedExamFilter === "all"
         ? submissions
-        : submissions.filter((s) => s.examId === selectedExamFilter),
+        : submissions.filter((s) => s.examId === selectedExamFilter)
+      ).filter((s) => s.reviewStatus === "teacher_approved"),
     [selectedExamFilter, submissions]
   );
 

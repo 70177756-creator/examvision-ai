@@ -13,7 +13,11 @@ import {
   type SourcePage,
   rubricQuestionSchema,
 } from "./draftContracts";
-import { assembleDraft } from "./draftMatching";
+import {
+  assembleDraft,
+  buildRubricQuestionFromSource,
+  generateDraftRubric,
+} from "./draftMatching";
 import { NvidiaApiError } from "./nvidiaClient";
 import { extractReference } from "./referenceExtraction";
 import { referencePdf } from "./referencePdf";
@@ -38,6 +42,7 @@ const command = z.discriminatedUnion("action", [
     totalMarks: z.number().positive().max(100000).nullable().optional(),
   }),
   z.strictObject({ ...ref, action: z.literal("revise") }),
+  z.strictObject({ ...ref, action: z.literal("rematch") }),
   z.strictObject({ ...ref, action: z.literal("archive") }),
   z.strictObject({ ...ref, action: z.literal("remove"), fileId: z.uuid() }),
   z.strictObject({ ...ref, action: z.literal("cleanup") }),
@@ -453,6 +458,23 @@ export async function changeDraft(
     row.data.lifecycle = "archived";
     return view(await save(row));
   }
+  if (cmd.action === "rematch") {
+    if (pages.some((p) => p.state === "running")) throw new RequestError(409);
+    const manualQuestions = (row.data.rubric ?? []).filter((q) => q.manual);
+    delete row.data.matches;
+    delete row.data.rubric;
+    const freshView = view(row);
+    const generated = generateDraftRubric(freshView);
+    row.data.rubric = [...generated.rubric, ...manualQuestions];
+    if (!row.data.details.totalMarks && generated.inferredTotalMarks) {
+      row.data.details.totalMarks = generated.inferredTotalMarks;
+    }
+    row.data.reviewed = false;
+    row.data.editedBy = user.id;
+    row.data.editedAt = new Date().toISOString();
+    row.data.lifecycle = "needs_review";
+    return view(await save(row));
+  }
   if (cmd.action === "extract") {
     if (row.data.rubric) {
       row.data.reviewed = false;
@@ -475,6 +497,20 @@ export async function changeDraft(
     const { db } = await getDbConnection();
     if (!db) throw new RequestError(503);
     const examId = randomUUID();
+    const paperDocIds = [
+      ...new Set(
+        pages
+          .filter((p) => p.role === "paper" && p.fileId)
+          .map((p) => p.fileId!),
+      ),
+    ];
+    const solutionDocIds = [
+      ...new Set(
+        pages
+          .filter((p) => p.role === "solution" && p.fileId)
+          .map((p) => p.fileId!),
+      ),
+    ];
     const payload = {
       examId,
       draftId: row.id,
@@ -482,14 +518,19 @@ export async function changeDraft(
       version: row.data.rubricVersion ?? 1,
       approvedBy: user.id,
       approvedAt: new Date().toISOString(),
+      questionPaperDocumentId: paperDocIds[0] ?? null,
+      officialSolutionDocumentId: solutionDocIds[0] ?? null,
+      questionPaperDocumentIds: paperDocIds,
+      officialSolutionDocumentIds: solutionDocIds,
       details: row.data.details,
       questions: row.data.rubric,
-      sources: pages.map(({ id, role, page, fileId, filePage }) => ({
+      sources: pages.map(({ id, role, page, fileId, filePage, fileName }) => ({
         id,
         role,
         page,
         fileId,
         filePage,
+        fileName,
       })),
       matches: row.data.matches,
       reviewed: row.data.reviewed,
@@ -565,20 +606,42 @@ export async function changeDraft(
       }
       matches[cmd.questionId] = id;
       row.data.matches = matches;
-      for (const q of row.data.rubric ?? []) {
+      const updatedView = view(row);
+      for (const [idx, q] of (row.data.rubric ?? []).entries()) {
         if (
           q.questionId !== cmd.questionId &&
           (!id || q.matchingSolutionId !== id)
         )
           continue;
-        q.matchingSolutionId = matches[q.questionId];
-        q.reviewed = false;
-        q.manualAnswer = false;
-        const solution = current.solutions.find(
-          (s) => s.id === q.matchingSolutionId,
+        const nextMatchId = matches[q.questionId] ?? null;
+        const updatedSource = updatedView.questions.find(
+          (x) => x.questionId === q.questionId,
         );
-        q.officialAnswer = solution?.item.officialAnswer ?? "";
-        q.solutionSteps = solution?.item.solutionSteps ?? [];
+        if (updatedSource && nextMatchId) {
+          const rebuilt = buildRubricQuestionFromSource(updatedView, updatedSource);
+          row.data.rubric![idx] = {
+            ...q,
+            matchingSolutionId: nextMatchId,
+            reviewed: false,
+            manualAnswer: false,
+            officialAnswer: rebuilt.officialAnswer,
+            solutionSteps: rebuilt.solutionSteps,
+            criteria: rebuilt.criteria.length ? rebuilt.criteria : q.criteria,
+            increment: q.increment ?? rebuilt.increment,
+            correctOption: rebuilt.correctOption,
+            questionType: rebuilt.questionType,
+            options: rebuilt.options,
+          };
+        } else {
+          q.matchingSolutionId = nextMatchId;
+          q.reviewed = false;
+          q.manualAnswer = false;
+          const solution = current.solutions.find(
+            (s) => s.id === q.matchingSolutionId,
+          );
+          q.officialAnswer = solution?.item.officialAnswer ?? "";
+          q.solutionSteps = solution?.item.solutionSteps ?? [];
+        }
       }
       row.data.reviewed = false;
     }

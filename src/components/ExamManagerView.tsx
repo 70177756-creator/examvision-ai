@@ -47,12 +47,14 @@ export function ExamManagerView() {
   const importPicker = React.useRef<HTMLInputElement>(null);
   const {
     exams,
+    submissions,
     currentUser,
     refreshState,
     saveExam,
     deleteExam,
     setActiveSection,
     setSelectedScannerExamId,
+    setSelectedReviewId,
     notify,
   } = useExamVision();
 
@@ -327,7 +329,204 @@ export function ExamManagerView() {
         </div>
       </section>
 
-      {existingExam?.approval && <p>Approved version {existingExam.approval.version}. Open Import documents to create a revision.</p>}
+      {existingExam?.approval && (
+        <section className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-5 shadow-sm flex flex-col gap-4">
+          {(() => {
+            const examSubs = submissions.filter((s) => s.examId === existingExam.id);
+            const approvedSubs = examSubs.filter(
+              (s) => s.reviewStatus === "teacher_approved",
+            );
+            const awaitingSubs = examSubs.filter(
+              (s) =>
+                s.reviewStatus !== "teacher_approved" &&
+                s.reviewStatus !== "regrade_requested",
+            );
+            const processingSubs = examSubs.filter(
+              (s) => s.reviewStatus === "regrade_requested",
+            );
+            const avgScore =
+              approvedSubs.length > 0
+                ? (
+                    approvedSubs.reduce((acc, s) => acc + s.percentage, 0) /
+                    approvedSubs.length
+                  ).toFixed(1) + "%"
+                : "Pending approval";
+
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-headline text-base font-bold text-slate-900">
+                        {existingExam.title} &middot; Approved Rubric v
+                        {existingExam.approval!.version}
+                      </h3>
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">
+                        Ready for student papers
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Immutable rubric digest{" "}
+                      <code className="font-mono">
+                        {existingExam.approval!.digest.slice(0, 12)}
+                      </code>
+                      {existingExam.approval!.approvedAt
+                        ? ` · Approved ${new Date(existingExam.approval!.approvedAt).toLocaleString()}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {existingExam.approval!.questionPaperDocumentId && (
+                      <a
+                        href={`/api/files/${existingExam.approval!.questionPaperDocumentId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                      >
+                        Question Paper
+                      </a>
+                    )}
+                    {existingExam.approval!.officialSolutionDocumentId && (
+                      <a
+                        href={`/api/files/${existingExam.approval!.officialSolutionDocumentId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+                      >
+                        Official Solution
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          sessionStorage.setItem(
+                            resumeKey,
+                            JSON.stringify({
+                              id: existingExam.approval!.draftId,
+                              step: 5,
+                            }),
+                          );
+                        } catch {}
+                        setImportFiles([]);
+                      }}
+                      className="px-3 py-1.5 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-semibold text-indigo-800"
+                    >
+                      View / Revise Rubric (New Version)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedScannerExamId(existingExam.id);
+                        setActiveSection("live-scanner");
+                      }}
+                      className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-sm"
+                    >
+                      Upload Student Papers
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="rounded bg-white border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Student Papers
+                    </p>
+                    <p className="text-lg font-bold text-slate-900 tabular-nums">
+                      {examSubs.length}
+                    </p>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Processing / Regrade
+                    </p>
+                    <p className="text-lg font-bold text-blue-700 tabular-nums">
+                      {processingSubs.length}
+                    </p>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Awaiting Approval
+                    </p>
+                    <p className="text-lg font-bold text-amber-700 tabular-nums">
+                      {awaitingSubs.length}
+                    </p>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Approved
+                    </p>
+                    <p className="text-lg font-bold text-emerald-700 tabular-nums">
+                      {approvedSubs.length}
+                    </p>
+                  </div>
+                  <div className="rounded bg-white border border-slate-200 p-3">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      Average Final Score
+                    </p>
+                    <p className="text-sm font-bold text-slate-900 tabular-nums mt-1">
+                      {avgScore}
+                    </p>
+                  </div>
+                </div>
+
+                {examSubs.length > 0 && (
+                  <div className="rounded bg-white border border-slate-200 overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2 px-3">Student</th>
+                          <th className="py-2 px-3">Rubric Version</th>
+                          <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Final Result</th>
+                          <th className="py-2 px-3 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {examSubs.map((sub) => {
+                          const approved =
+                            sub.reviewStatus === "teacher_approved";
+                          return (
+                            <tr key={sub.id}>
+                              <td className="py-2 px-3 font-medium text-slate-900">
+                                {sub.studentName} ({sub.rollNumber})
+                              </td>
+                              <td className="py-2 px-3 font-mono">
+                                v{sub.rubricVersion ?? existingExam.approval!.version}
+                              </td>
+                              <td className="py-2 px-3">
+                                {approved ? "Approved" : "Awaiting Approval"}
+                              </td>
+                              <td className="py-2 px-3 font-semibold">
+                                {approved
+                                  ? `${sub.totalAwarded} / ${sub.totalMax} (${sub.percentage}%)`
+                                  : "Hidden until teacher approval"}
+                              </td>
+                              <td className="py-2 px-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedReviewId(sub.id);
+                                    setActiveSection("grading-review");
+                                  }}
+                                  className="underline font-semibold text-blue-700"
+                                >
+                                  Open Review
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            );
+          })()}
+        </section>
+      )}
       <fieldset className="grid gap-6 min-w-0" disabled={!!existingExam?.approval}>
       {/* Exam Details Card */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4">

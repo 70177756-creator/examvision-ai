@@ -11,9 +11,11 @@ import {
 import { getInMemoryStore } from "@/lib/inMemoryStore";
 import {
   Exam,
+  ExamApprovalMetadata,
   ExamQuestion,
   GradedQuestionResult,
   QuestionType,
+  ReviewAuditEntry,
   StudentSubmission,
 } from "@/types/exam";
 
@@ -34,7 +36,19 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
     .orderBy(desc(exams.createdAt));
   if (examRows.length === 0) return [];
 
-  const approvals = await db.select({examId:approvedRubrics.examId, version:approvedRubrics.version, digest:approvedRubrics.digest, draftId:approvedRubrics.draftId}).from(approvedRubrics).where(eq(approvedRubrics.ownerId,userId));
+  const approvals = await db
+    .select({
+      examId: approvedRubrics.examId,
+      version: approvedRubrics.version,
+      digest: approvedRubrics.digest,
+      draftId: approvedRubrics.draftId,
+      seriesId: approvedRubrics.seriesId,
+      approvedAt: approvedRubrics.approvedAt,
+      payload: approvedRubrics.payload,
+    })
+    .from(approvedRubrics)
+    .where(eq(approvedRubrics.ownerId, userId));
+
   const questionRows = await db
     .select()
     .from(questions)
@@ -51,10 +65,10 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
       type: qr.type as QuestionType,
       prompt: qr.prompt,
       maxMarks: qr.maxMarks,
-      markingIncrement:rubricJson.markingIncrement,
-      sourceNumber:rubricJson.sourceNumber,
-      optionalGroup:rubricJson.optionalGroup ?? null,
-      optionalChoose:rubricJson.optionalChoose,
+      markingIncrement: rubricJson.markingIncrement,
+      sourceNumber: rubricJson.sourceNumber,
+      optionalGroup: rubricJson.optionalGroup ?? null,
+      optionalChoose: rubricJson.optionalChoose,
       mcqOptions: rubricJson.mcqOptions,
       correctOption: rubricJson.correctOption,
       acceptedBlanks: rubricJson.acceptedBlanks,
@@ -64,17 +78,52 @@ export async function fetchAllExamsFromDb(userId: string): Promise<Exam[]> {
     qByExam.set(qr.examId, list);
   }
 
-  return examRows.map((er) => ({
-    id: er.id,
-    approval:approvals.find(a=>a.examId===er.id),
-    title: er.title,
-    subject: er.subject,
-    gradeLevel: er.gradeLevel,
-    term: er.term,
-    createdAt: er.createdAt.toISOString(),
-    totalMarks: er.totalMarks,
-    questions: qByExam.get(er.id) || [],
-  }));
+  return examRows.map((er) => {
+    const rawApp = approvals.find((a) => a.examId === er.id);
+    let approval: ExamApprovalMetadata | undefined;
+    if (rawApp) {
+      const p = (rawApp.payload ?? {}) as Record<string, unknown>;
+      const sources = Array.isArray(p.sources)
+        ? (p.sources as ExamApprovalMetadata["sources"])
+        : undefined;
+      const paperFromSources = sources?.find(
+        (s) => s.role === "paper" && s.fileId,
+      )?.fileId;
+      const solFromSources = sources?.find(
+        (s) => s.role === "solution" && s.fileId,
+      )?.fileId;
+      approval = {
+        version: rawApp.version,
+        digest: rawApp.digest,
+        draftId: rawApp.draftId,
+        seriesId: rawApp.seriesId,
+        approvedAt:
+          rawApp.approvedAt?.toISOString?.() ??
+          (typeof p.approvedAt === "string" ? p.approvedAt : undefined),
+        approvedBy: typeof p.approvedBy === "string" ? p.approvedBy : userId,
+        questionPaperDocumentId:
+          (typeof p.questionPaperDocumentId === "string"
+            ? p.questionPaperDocumentId
+            : paperFromSources) ?? null,
+        officialSolutionDocumentId:
+          (typeof p.officialSolutionDocumentId === "string"
+            ? p.officialSolutionDocumentId
+            : solFromSources) ?? null,
+        sources,
+      };
+    }
+    return {
+      id: er.id,
+      approval,
+      title: er.title,
+      subject: er.subject,
+      gradeLevel: er.gradeLevel,
+      term: er.term,
+      createdAt: er.createdAt.toISOString(),
+      totalMarks: er.totalMarks,
+      questions: qByExam.get(er.id) || [],
+    };
+  });
 }
 
 export async function fetchExamByIdFromDb(
@@ -115,6 +164,10 @@ export async function fetchAllSubmissionsFromDb(userId: string): Promise<Student
 
   const qMetaMap = new Map(qRows.map((q) => [q.id, q]));
   const gaBySub = new Map<string, GradedQuestionResult[]>();
+  const metaBySub = new Map<
+    string,
+    { rubricVersion?: number; rubricDigest?: string; auditTrail: ReviewAuditEntry[] }
+  >();
 
   for (const ga of gaRows) {
     const qMeta = qMetaMap.get(ga.questionId);
@@ -138,23 +191,54 @@ export async function fetchAllSubmissionsFromDb(userId: string): Promise<Student
       assessment: ev.assessment,
     });
     gaBySub.set(ga.submissionId, list);
+
+    const prevMeta = metaBySub.get(ga.submissionId) || { auditTrail: [] };
+    if (ev.rubricVersion !== undefined) prevMeta.rubricVersion = ev.rubricVersion;
+    if (ev.rubricDigest !== undefined) prevMeta.rubricDigest = ev.rubricDigest;
+    if (Array.isArray(ev.auditTrail)) {
+      for (const entry of ev.auditTrail) {
+        if (
+          !prevMeta.auditTrail.some(
+            (x) =>
+              x.at === entry.at &&
+              x.action === entry.action &&
+              x.questionId === entry.questionId,
+          )
+        ) {
+          prevMeta.auditTrail.push(entry);
+        }
+      }
+    }
+    metaBySub.set(ga.submissionId, prevMeta);
   }
 
   return subRows.map((sr) => {
     const qResults = (gaBySub.get(sr.id) || []).sort(
       (a, b) => a.questionNumber - b.questionNumber
     );
+    const subMeta = metaBySub.get(sr.id);
     const maxTotal =
       sr.maxTotalMarks > 0
         ? sr.maxTotalMarks
         : qResults.reduce((acc, q) => acc + q.maxMarks, 0);
     const pct = Number(((sr.totalMarks / Math.max(1, maxTotal)) * 100).toFixed(1));
+    const mappedStatus: StudentSubmission["reviewStatus"] =
+      sr.status === "teacher_approved"
+        ? "teacher_approved"
+        : sr.status === "rejected"
+        ? "rejected"
+        : sr.status === "regrade_requested"
+        ? "regrade_requested"
+        : sr.status === "auto_verified"
+        ? "auto_verified"
+        : "needs_review";
     const anyFlagged =
-      sr.status === "needs_review" ||
-      (sr.status !== "teacher_approved" && qResults.some((q) => q.needsHumanReview));
+      mappedStatus !== "teacher_approved" ||
+      qResults.some((q) => q.needsHumanReview);
 
     return {
-      id: sr.id, reviewRevision:sr.reviewRevision,
+      id: sr.id,
+      reviewRevision: sr.reviewRevision,
       examId: sr.examId,
       studentName: sr.studentName,
       rollNumber: sr.studentRollNo,
@@ -163,13 +247,11 @@ export async function fetchAllSubmissionsFromDb(userId: string): Promise<Student
       totalMax: maxTotal,
       percentage: pct,
       overallConfidence: sr.overallConfidence,
-      needsHumanReview: anyFlagged,
-      reviewStatus:
-        sr.status === "teacher_approved"
-          ? "teacher_approved"
-          : sr.status === "auto_verified"
-          ? "auto_verified"
-          : "needs_review",
+      needsHumanReview: mappedStatus === "teacher_approved" ? false : anyFlagged,
+      reviewStatus: mappedStatus,
+      rubricVersion: subMeta?.rubricVersion,
+      rubricDigest: subMeta?.rubricDigest,
+      auditTrail: subMeta?.auditTrail?.sort((a, b) => b.at.localeCompare(a.at)) ?? [],
       scannedPages: sr.scannedPages || [],
       questionResults: qResults,
     };
@@ -341,6 +423,9 @@ export async function insertSubmissionInDb(
           feedback: qr.feedback,
           gradingEngine: qr.gradingEngine,
           selectedOption: qr.selectedOption,
+          rubricVersion: sub.rubricVersion ?? exam.approval?.version,
+          rubricDigest: sub.rubricDigest ?? exam.approval?.digest,
+          auditTrail: sub.auditTrail,
         },
         awardedMarks: qr.awardedMarks,
         confidenceScore: qr.confidence,
@@ -357,47 +442,177 @@ export async function updateSubmissionInDb(
   sub: StudentSubmission,
   userId: string
 ): Promise<StudentSubmission | null> {
+  if (!sub?.id) throw new RequestError();
+  const owned = await fetchSubmissionByIdFromDb(sub.id, userId);
+  if (!owned || owned.examId !== sub.examId) return null;
+  if (sub.reviewRevision !== owned.reviewRevision) throw new RequestError(409);
+  const exam = await fetchExamByIdFromDb(owned.examId, userId);
+  if (
+    !exam ||
+    !Array.isArray(sub.questionResults) ||
+    sub.questionResults.length !== owned.questionResults.length
+  )
+    throw new RequestError();
 
-  if(!sub?.id)throw new RequestError();
-  const owned=await fetchSubmissionByIdFromDb(sub.id,userId);
-  if(!owned||owned.examId!==sub.examId)return null;
-  if(sub.reviewRevision!==owned.reviewRevision)throw new RequestError(409);
-  const exam=await fetchExamByIdFromDb(owned.examId,userId);
-  if(!exam||!Array.isArray(sub.questionResults)||sub.questionResults.length!==owned.questionResults.length)throw new RequestError();
-  const final=sub.reviewStatus==="teacher_approved";
-  const changes=owned.questionResults.map(old=>{
-    const result=sub.questionResults.find(r=>r.questionId===old.questionId);
-    const increment=exam.questions.find(q=>q.id===old.questionId)?.markingIncrement??0.001;
-    if(!result||!Number.isFinite(result.awardedMarks)||result.awardedMarks<0||result.awardedMarks>old.maxMarks||
-      (result.awardedMarks!==old.awardedMarks&&Math.abs(result.awardedMarks/increment-Math.round(result.awardedMarks/increment))>1e-6)||
-      typeof result.extractedText!=="string"||result.extractedText.length>30000||
-      !Array.isArray(result.criteriaResults)||result.criteriaResults.length!==old.criteriaResults.length)throw new RequestError();
-    const criteria=old.criteriaResults.map(c=>{
-      const item=result.criteriaResults.find(i=>i.criterionId===c.criterionId);
-      if(!item||!Number.isFinite(item.awarded)||item.awarded<0||item.awarded>c.weight)throw new RequestError();
-      return {...c,awarded:item.awarded,satisfied:item.awarded===c.awarded?c.satisfied:item.awarded===c.weight};
+  const wasApproved = owned.reviewStatus === "teacher_approved";
+  const nextStatus: StudentSubmission["reviewStatus"] =
+    sub.reviewStatus === "teacher_approved"
+      ? "teacher_approved"
+      : sub.reviewStatus === "rejected"
+      ? "rejected"
+      : sub.reviewStatus === "regrade_requested"
+      ? "regrade_requested"
+      : "needs_review";
+  const final = nextStatus === "teacher_approved";
+
+  // Approved results are locked unless an explicit audited revision reason is supplied.
+  if (wasApproved && !sub.auditReason?.trim()) {
+    throw new RequestError(409);
+  }
+
+  const nowIso = new Date().toISOString();
+  const baseTrail: ReviewAuditEntry[] = [...(owned.auditTrail ?? [])];
+  const reasonText = (sub.auditReason ?? "").trim();
+
+  if (wasApproved && nextStatus !== "teacher_approved") {
+    baseTrail.push({
+      at: nowIso,
+      by: userId,
+      action: "reopen",
+      reason: reasonText,
     });
-    const changed=result.awardedMarks!==old.awardedMarks||old.extractedText!==result.extractedText||
-      criteria.some((c,i)=>c.awarded!==old.criteriaResults[i].awarded);
-    return {qid:old.questionId,marks:result.awardedMarks,answer:result.extractedText,criteria,
-      overridden:!!old.teacherOverridden||changed||!!result.teacherOverridden,
-      review:!final&&!changed&&old.needsHumanReview};
+  }
+
+  const changes = owned.questionResults.map((old, qIdx) => {
+    const result = sub.questionResults.find((r) => r.questionId === old.questionId);
+    const increment =
+      exam.questions.find((q) => q.id === old.questionId)?.markingIncrement ?? 0.001;
+    if (
+      !result ||
+      !Number.isFinite(result.awardedMarks) ||
+      result.awardedMarks < 0 ||
+      result.awardedMarks > old.maxMarks ||
+      (result.awardedMarks !== old.awardedMarks &&
+        Math.abs(
+          result.awardedMarks / increment - Math.round(result.awardedMarks / increment),
+        ) > 1e-6) ||
+      typeof result.extractedText !== "string" ||
+      result.extractedText.length > 30000 ||
+      !Array.isArray(result.criteriaResults) ||
+      result.criteriaResults.length !== old.criteriaResults.length
+    )
+      throw new RequestError();
+    const criteria = old.criteriaResults.map((c) => {
+      const item = result.criteriaResults.find((i) => i.criterionId === c.criterionId);
+      if (!item || !Number.isFinite(item.awarded) || item.awarded < 0 || item.awarded > c.weight)
+        throw new RequestError();
+      return {
+        ...c,
+        awarded: item.awarded,
+        satisfied:
+          item.awarded === c.awarded ? c.satisfied : item.awarded === c.weight,
+      };
+    });
+    const marksChanged = result.awardedMarks !== old.awardedMarks;
+    const changed =
+      marksChanged ||
+      old.extractedText !== result.extractedText ||
+      criteria.some((c, i) => c.awarded !== old.criteriaResults[i].awarded);
+    if (marksChanged) {
+      baseTrail.push({
+        at: nowIso,
+        by: userId,
+        action: "override",
+        questionId: old.questionId,
+        previousMarks: old.awardedMarks,
+        newMarks: result.awardedMarks,
+        reason: reasonText || "Teacher mark adjustment",
+      });
+    } else if (!final && result.needsHumanReview && !old.needsHumanReview && reasonText) {
+      baseTrail.push({
+        at: nowIso,
+        by: userId,
+        action: "flag_manual",
+        questionId: old.questionId,
+        reason: reasonText,
+      });
+    }
+    return {
+      qid: old.questionId,
+      marks: result.awardedMarks,
+      answer: result.extractedText,
+      criteria,
+      overridden: !!old.teacherOverridden || changed || !!result.teacherOverridden,
+      review: !final && !changed && (old.needsHumanReview || result.needsHumanReview),
+      isFirst: qIdx === 0,
+    };
   });
-  const total=Number(changes.reduce((n,r)=>n+r.marks,0).toFixed(3));
-  const {db}=await getDbConnection();
-  // Claim the revision and write all teacher decisions in one statement on both drivers.
-  const saved=await db!.execute(sql`
+
+  if (final && !wasApproved) {
+    baseTrail.push({
+      at: nowIso,
+      by: userId,
+      action: "approve",
+      reason: reasonText || "Teacher approved final grade",
+    });
+  } else if (nextStatus === "rejected") {
+    baseTrail.push({
+      at: nowIso,
+      by: userId,
+      action: "reject",
+      reason: reasonText || "Rejected by teacher",
+    });
+  } else if (nextStatus === "regrade_requested") {
+    baseTrail.push({
+      at: nowIso,
+      by: userId,
+      action: "return_regrade",
+      reason: reasonText || "Returned for regrading",
+    });
+  }
+
+  const changesWithAudit = changes.map((c) => ({
+    ...c,
+    audit: c.isFirst ? baseTrail : [],
+  }));
+  const total = Number(changes.reduce((n, r) => n + r.marks, 0).toFixed(3));
+  const { db } = await getDbConnection();
+  if (!db) {
+    const mem = getInMemoryStore();
+    const idx = mem.submissions.findIndex((s) => s.id === owned.id);
+    if (idx >= 0) {
+      mem.submissions[idx] = {
+        ...owned,
+        ...sub,
+        reviewRevision: (owned.reviewRevision ?? 0) + 1,
+        reviewStatus: nextStatus,
+        needsHumanReview: !final,
+        totalAwarded: total,
+        auditTrail: baseTrail,
+      };
+      return mem.submissions[idx];
+    }
+    return null;
+  }
+
+  // Claim the revision and write all teacher decisions + audit trail in one statement on both drivers.
+  const saved = await db.execute(sql`
     WITH paper AS (
-      UPDATE submissions SET review_revision=review_revision+1, status=${final?"teacher_approved":"needs_review"},
+      UPDATE submissions SET review_revision=review_revision+1, status=${nextStatus},
         total_marks=${total}
       WHERE id=${owned.id} AND review_revision=${owned.reviewRevision}
         AND exam_id IN (SELECT id FROM exams WHERE created_by=${userId}) RETURNING id
     )
     UPDATE graded_answers g SET ocr_text=c.answer, awarded_marks=c.marks, teacher_overridden=c.overridden,
-      needs_review=c.review, rubric_evidence=jsonb_set(g.rubric_evidence,'{criteriaResults}',c.criteria)
-    FROM paper,jsonb_to_recordset(${JSON.stringify(changes)}::jsonb)
-      AS c(qid text,marks float8,answer text,criteria jsonb,overridden boolean,review boolean)
+      needs_review=c.review,
+      rubric_evidence=CASE
+        WHEN jsonb_array_length(c.audit) > 0
+          THEN jsonb_set(jsonb_set(g.rubric_evidence,'{criteriaResults}',c.criteria),'{auditTrail}',c.audit)
+        ELSE jsonb_set(g.rubric_evidence,'{criteriaResults}',c.criteria)
+      END
+    FROM paper,jsonb_to_recordset(${JSON.stringify(changesWithAudit)}::jsonb)
+      AS c(qid text,marks float8,answer text,criteria jsonb,overridden boolean,review boolean,audit jsonb)
     WHERE g.submission_id=paper.id AND g.question_id=c.qid RETURNING g.id`);
-  if(!saved.rows.length)throw new RequestError(409);
-  return fetchSubmissionByIdFromDb(owned.id,userId);
+  if (!saved.rows.length) throw new RequestError(409);
+  return fetchSubmissionByIdFromDb(owned.id, userId);
 }

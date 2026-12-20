@@ -402,11 +402,21 @@ export function DashboardView() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2.5 shrink-0">
-                      <span className="text-sm font-bold text-slate-900 tabular-nums">
-                        {sub.totalAwarded}/{sub.totalMax}
-                      </span>
+                      {sub.reviewStatus === "teacher_approved" ? (
+                        <span className="text-sm font-bold text-slate-900 tabular-nums">
+                          {sub.totalAwarded}/{sub.totalMax} ({sub.percentage}%)
+                        </span>
+                      ) : (
+                        <span className="text-xs font-medium text-slate-500">
+                          Final grade hidden
+                        </span>
+                      )}
                       <StatusBadge tone={isPending ? "amber" : "emerald"}>
-                        {isPending ? "Needs Review" : "Approved"}
+                        {sub.reviewStatus === "teacher_approved"
+                          ? "Approved"
+                          : sub.reviewStatus === "rejected"
+                          ? "Rejected"
+                          : "Needs Approval"}
                       </StatusBadge>
                     </div>
                   </button>
