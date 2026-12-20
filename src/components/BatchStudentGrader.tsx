@@ -17,6 +17,9 @@ import {
 import { useExamVision } from "@/context/ExamVisionContext";
 import { combineConfirmedSegments, type OcrAnswerSegment } from "@/lib/answerMapping";
 import { postFormWithProgress } from "@/lib/scannerCore.mjs";
+import { retryHint, retrySeconds, type OcrFailure } from "@/lib/ocrRecovery";
+import { requestStudentOcr, StudentOcrError } from "@/lib/studentOcrRequest";
+import { confirmedStudentOption } from "@/lib/studentQuestion";
 import { teacherText } from "@/lib/teacherText";
 import type { Exam, GradingProgress, ScannedPageRecord, StudentSubmission } from "@/types/exam";
 
@@ -36,6 +39,7 @@ export interface BatchStudentSlot {
   mimeType: string;
   sha256: string;
   needsOcrReview?: boolean;
+  ocrFailure?: OcrFailure & { pageNumber: number };
   ocrConfidence?: number;
   optionalSelections?: Record<string, string[]>;
   studentName: string;
@@ -51,6 +55,7 @@ export interface BatchStudentSlot {
     string,
     {
       text: string;
+      selectedOption?: string;
       ocrConfidence?: number;
       sourcePageIds?: string[];
       sourceSegmentIds?: string[];
@@ -106,6 +111,15 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
   const [uploadError, setUploadError] = useState("");
   const uploadLock = useRef(false);
   const gradingLock = useRef(false);
+  const pendingOcr = useRef<AbortController | null>(null);
+  const [retryClock, setRetryClock] = useState(Date.now);
+  useEffect(() => () => pendingOcr.current?.abort(), []);
+  const hasCoolingPage = slots.some(slot => slot.ocrFailure && retrySeconds(slot.ocrFailure.retryAt, retryClock) > 0);
+  useEffect(() => {
+    if (!hasCoolingPage) return;
+    const interval = window.setInterval(() => setRetryClock(Date.now()), 500);
+    return () => window.clearInterval(interval);
+  }, [hasCoolingPage]);
   useEffect(() => {
     onBusyChange(uploading || batchRunning);
   }, [batchRunning, onBusyChange, uploading]);
@@ -294,6 +308,7 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
             statusDetail: "Uploading replacement...",
             errorMessage: undefined,
             needsOcrReview: undefined,
+            ocrFailure: undefined,
             ocrConfidence: undefined,
             pages: [],
             answers: {},
@@ -339,12 +354,13 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
   };
 
   const gradeSingleSlot = async (slot: BatchStudentSlot) => {
-    if (!slot.pages.length || !selectionsReady(slot) || slot.needsOcrReview) return;
+    if (!slot.pages.length || !selectionsReady(slot) || slot.needsOcrReview || retrySeconds(slot.ocrFailure?.retryAt ?? 0)) return;
     if (!ocrConsent) {
       notify("Confirm Vision OCR & AI grading consent before grading student papers.");
       return;
     }
 
+    let readingPage: number | undefined;
     try {
       let currentAnswers = { ...slot.answers };
       let currentPages = [...slot.pages];
@@ -361,52 +377,37 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
         let lowestConfidence: number | undefined;
         for (let pIdx = 0; pIdx < currentPages.length; pIdx++) {
           const pg = currentPages[pIdx];
-          const ocrRes = await fetch(`/api/scan/pages/${pg.id}/ocr`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ examId: exam.id }),
-          });
-          const ocrData = await ocrRes.json().catch(() => ({}));
-          if (!ocrRes.ok) {
-            throw new Error(
-              ocrData?.error || `OCR failed on page ${pIdx + 1} (HTTP ${ocrRes.status})`,
-            );
+          readingPage = pIdx + 1;
+          const controller = new AbortController();
+          pendingOcr.current = controller;
+          let ocrResult;
+          try {
+            ocrResult = await requestStudentOcr({ ...pg, pageNumber: readingPage }, exam.id, failure => {
+              setRetryClock(Date.now());
+              updateSlot(slot.slotId, {
+                ocrFailure: { ...failure, pageNumber: pIdx + 1 },
+                errorMessage: "NVIDIA Vision is temporarily unavailable. Retrying the saved page.",
+              });
+            }, controller.signal);
+          } finally {
+            pendingOcr.current = null;
           }
+          const saved = await fetch("/api/scan/pages/" + pg.id + "/answers", { cache: "no-store" });
+          if (!saved.ok) throw new Error("The saved answers could not be checked. Retry the same page.");
+          const metadata = await saved.json();
+          const rawSegments: OcrAnswerSegment[] = metadata.teacher_answers_revision
+            ? metadata.teacher_answers ?? []
+            : ocrResult.ocr.segments ?? [];
+          currentPages[pIdx] = {
+            ...pg, ocrStatus: "complete", ocrVersion: ocrResult.ocrVersion,
+            ...(metadata.corrected_document_id ? { previewDataUrl: "/api/files/" + metadata.corrected_document_id } : {}),
+          };
+          updateSlot(slot.slotId, { pages: [...currentPages], ocrFailure: undefined, errorMessage: undefined });
 
-          const rawSegments: OcrAnswerSegment[] = Array.isArray(ocrData?.ocr?.segments)
-            ? ocrData.ocr.segments
-            : [];
-
-          // Never invent unreadable or uncertain student answers; block automatic dispatch if unresolved
-          const normalizedSegments: OcrAnswerSegment[] = rawSegments.map((seg) => {
-            if (seg.questionId && seg.mappingStatus === "mapped") {
-              return seg;
-            }
-            const qNumClean = String(seg.questionNumber ?? "")
-              .replace(/^(?:question|ques|q|answer|ans)\s*[.#:-]?\s*/i, "")
-              .trim();
-            const matchedMatches = qNumClean
-              ? exam.questions.filter(
-                  (eq) =>
-                    String(eq.sourceNumber?.[1] ?? eq.number) === qNumClean ||
-                    String(eq.number) === qNumClean,
-                )
-              : [];
-            if (matchedMatches.length === 1) {
-              return {
-                ...seg,
-                questionId: matchedMatches[0].id,
-                mappingStatus: "mapped",
-                candidateQuestionIds: [matchedMatches[0].id],
-              };
-            }
-            return seg;
-          });
-
-          const blockingSegments = normalizedSegments.filter(
+          const blockingSegments = rawSegments.filter(
             (s) =>
               !s.crossedOut &&
-              ((s.confidence ?? 1) < 0.6 || s.unreadable || s.uncertain || s.mappingStatus !== "mapped" || !s.questionId),
+              ((!metadata.teacher_answers_revision && s.confidence < 0.6) || s.unreadable || s.uncertain || s.mappingStatus !== "mapped" || !s.questionId),
           );
           for (const segment of rawSegments) {
             if (segment.crossedOut || segment.confidence == null) continue;
@@ -423,27 +424,23 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
             return;
           }
 
-          const mappedOnly = normalizedSegments.filter(
+          const mappedOnly = rawSegments.filter(
             (s) => s.questionId && s.mappingStatus === "mapped",
           );
-          if (mappedOnly.length > 0) {
-            const ansGet = await fetch(`/api/scan/pages/${pg.id}/answers`, {
-              cache: "no-store",
-            });
-            const ansMeta = await ansGet.json().catch(() => ({ revision: 0 }));
+          if (mappedOnly.length > 0 && !metadata.teacher_answers_revision) {
             const putRes = await fetch(`/api/scan/pages/${pg.id}/answers`, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 examId: exam.id,
-                revision: ansMeta?.revision ?? 0,
+                revision: metadata.teacher_answers_revision ?? 0,
                 segments: mappedOnly,
               }),
             });
             if (!putRes.ok) throw Error("The answer mapping could not be saved. Retry to resume.");
-            allConfirmedSegments.push(...mappedOnly);
           }
-          currentPages[pIdx] = { ...pg, ocrStatus: "complete" };
+          allConfirmedSegments.push(...mappedOnly);
+          readingPage = undefined;
         }
 
         const combined = combineConfirmedSegments(allConfirmedSegments);
@@ -462,6 +459,7 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
               : undefined;
           currentAnswers[q.id] = {
             text,
+            ...(q.type === "MCQ" ? { selectedOption: confirmedStudentOption(text, qSegs) } : {}),
             ...(avgConf !== undefined ? { ocrConfidence: Number(avgConf.toFixed(3)) } : {}),
             ...(qSegs.length > 0
               ? {
@@ -515,6 +513,8 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
             answers: currentAnswers,
           });
 
+      // A provider failure can be retried once after the teacher explicitly resumes a saved run.
+      let manualRetryAvailable = Boolean(slot.runId);
       while (!progress.isComplete) {
         const scored = progress.items.filter((i) => Boolean(i.result)).length;
         updateSlot(slot.slotId, {
@@ -526,23 +526,11 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
         });
 
         const nextPending = progress.items.find((i) => i.state === "pending");
-        const retryableFailed = progress.items.find((i) => i.state === "failed");
-        if (!nextPending && !retryableFailed && !progress.items.every((i) => i.result)) {
-          // A question requires manual mark or is still running
-          const reviewItem = progress.items.find((i) => i.state === "review");
-          if (reviewItem) {
-            // Assign 0 provisional mark flagged for mandatory teacher review so paper enters Approval Queue
-            progress = await sendGrade({
-              runId: progress.runId,
-              revision: progress.revision,
-              questionId: reviewItem.question.id,
-              mode: "manual",
-              marks: 0,
-            });
-            continue;
-          }
-          break;
-        }
+        const failed = progress.items.find(i => i.state === "failed");
+        const retryableFailed = manualRetryAvailable ? failed : undefined;
+        if (!nextPending && failed && !retryableFailed) break;
+        if (!nextPending && !retryableFailed && !progress.items.every(i => i.result)) break;
+        if (!nextPending && retryableFailed) manualRetryAvailable = false;
 
         const target = nextPending ?? retryableFailed;
         const prevRev = progress.revision;
@@ -571,16 +559,22 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
           status: "failed",
           runId: progress.runId,
           runRevision: progress.revision,
-          errorMessage: "Grading paused before completion. Click Retry to resume saved progress.",
+          errorMessage: progress.items.some(item => item.state === "review")
+            ? "One or more questions need a teacher's mark. Open the saved grading run below."
+            : "Grading paused. Retry to resume the existing run.",
           statusDetail: "Paused — partial progress preserved",
         });
       }
     } catch (err) {
+      const ocrFailure = err instanceof StudentOcrError && readingPage
+        ? { ...err.failure, pageNumber: readingPage } : undefined;
+      if (ocrFailure) setRetryClock(Date.now());
       updateSlot(slot.slotId, {
         status: "failed",
+        ocrFailure,
         errorMessage:
           err instanceof Error ? err.message : "Grading interrupted. Retry to resume.",
-        statusDetail: "Failed — progress preserved",
+        statusDetail: readingPage ? "Page " + readingPage + " extraction paused · Upload saved" : "Grading paused · Progress saved",
       });
     }
   };
@@ -601,7 +595,7 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
     }
   };
 
-  const readySlots = slots.filter(canGrade);
+  const readySlots = slots.filter(slot => canGrade(slot) && !retrySeconds(slot.ocrFailure?.retryAt ?? 0, retryClock));
   const completedCount = slots.filter((s) => s.status === "completed").length;
 
   return (
@@ -791,7 +785,7 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
                           <span>Review in Queue</span>
                         </button>
                       )}
-                      {slot.needsOcrReview && (
+                      {(slot.needsOcrReview || slot.ocrFailure) && slot.pages.length > 0 && (
                         <button type="button" className="ev-secondary" disabled={uploading || batchRunning}
                           onClick={() => onReviewPaper({
                             pages: slot.pages,
@@ -799,13 +793,13 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
                             rollNumber: slot.rollNumber || slot.studentId,
                             optionalSelections: slot.optionalSelections,
                           })}>
-                          Review handwriting
+                          {slot.ocrFailure ? "Review saved page" : "Review handwriting"}
                         </button>
                       )}
                       {canGrade(slot) && (
                           <button
                             type="button"
-                            disabled={batchRunning || uploading || !ocrConsent}
+                            disabled={batchRunning || uploading || !ocrConsent || retrySeconds(slot.ocrFailure?.retryAt ?? 0, retryClock) > 0}
                             onClick={() => void gradeSlots([slot])}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold"
                           >
@@ -815,7 +809,7 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
                               <Sparkles className="w-3.5 h-3.5" />
                             )}
                             <span>
-                              {slot.status === "failed" ? "Retry" : "Grade Paper"}
+                              {slot.ocrFailure ? "Retry extraction" : slot.status === "failed" ? "Resume grading" : "Grade Paper"}
                             </span>
                           </button>
                         )}
@@ -861,6 +855,9 @@ export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
                     />
                   )}
 
+                  {slot.ocrFailure && <p className="text-xs font-semibold text-amber-800" role="status">
+                    Page {slot.ocrFailure.pageNumber} · {retryHint(slot.ocrFailure, retryClock)}
+                  </p>}
                   {slot.errorMessage && (
                     <p
                       role="alert"

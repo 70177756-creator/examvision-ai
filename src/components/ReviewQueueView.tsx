@@ -21,6 +21,7 @@ import {
 import { useExamVision } from "@/context/ExamVisionContext";
 import { GradedQuestionResult, StudentSubmission } from "@/types/exam";
 import { questionReport, downloadStudentMarksheetPDF } from "@/lib/exportUtils";
+import { approvedMcqParts } from "@/lib/studentQuestion";
 import { describePageIssues, QUESTION_TYPE_LABELS } from "@/lib/labels";
 
 type ReviewTab = "needs_review" | "all" | "verified";
@@ -687,6 +688,8 @@ export function ReviewQueueView() {
 
               {activeSub.questionResults.map((qr) => {
                 const needsCheck = qr.needsHumanReview;
+                const question = activeExam?.questions.find(item => item.id === qr.questionId);
+                const parts = question ? approvedMcqParts(question) : [];
                 return (
                   <article
                     key={qr.questionId}
@@ -703,15 +706,28 @@ export function ReviewQueueView() {
                             {questionReport(qr, activeExam).label}
                           </span>
                           <span className="text-xs font-semibold text-light-primary">
-                            {QUESTION_TYPE_LABELS[qr.questionType]}
+                            {parts.length ? "MCQ" : QUESTION_TYPE_LABELS[qr.questionType]}
                           </span>
                           <span className="text-[11px] font-mono text-slate-500">
                             Confidence: {Math.round((qr.confidence ?? 0) * 100)}%
                           </span>
                         </div>
-                        <p className="text-sm font-semibold text-light-on-surface">
-                          {qr.prompt}
-                        </p>
+                        {parts.length ? (
+                          <div className="grid gap-2">
+                            {parts.map(part => (
+                              <details className="rounded-md border border-slate-200 p-2 text-sm" key={part.label}>
+                                <summary className="font-semibold">Part ({part.label}){part.maxMarks != null &&
+                                  " · " + part.maxMarks + (part.maxMarks === 1 ? " mark" : " marks")}</summary>
+                                <p className="ev-preview mt-2">{part.prompt}</p>
+                                <ul className="mt-1 text-xs text-slate-700">
+                                  {part.options.map(option => <li key={option.letter}>{option.letter}. {option.text}</li>)}
+                                </ul>
+                              </details>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-sm font-semibold text-light-on-surface">{qr.prompt}</p>
+                        )}
                       </div>
 
                       <span

@@ -85,7 +85,7 @@ module.exports = async function scannerBrowser(image, questionId, examId) {
       await click("Crop / rotate / enhance");
       await click("Rotate clockwise");
       await click("Save corrected image");
-      await click("Retry NVIDIA OCR");
+      await click("Retry extraction");
       await tab.getByLabel("Assign approved question").selectOption(questionId);
       await tab.getByLabel("Edit OCR transcription").fill("B");
       await click("Confirm transcription");

@@ -244,11 +244,11 @@ function parseRetryAfterMs(headerVal: string | null): number | undefined {
   if (!headerVal) return undefined;
   const secs = Number(headerVal.trim());
   if (Number.isFinite(secs) && secs >= 0) {
-    return Math.min(30_000, Math.round(secs * 1000));
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.round(secs * 1000));
   }
   const dateMs = Date.parse(headerVal);
   if (Number.isFinite(dateMs)) {
-    return Math.max(0, Math.min(30_000, dateMs - Date.now()));
+    return Math.max(0, dateMs - Date.now());
   }
   return undefined;
 }
@@ -341,6 +341,7 @@ export class NvidiaClient {
         retryable: true,
         status,
         model,
+        retryAfterMs,
       });
     }
     return new NvidiaApiError({
@@ -436,7 +437,9 @@ export class NvidiaClient {
           }
 
           const backoffMs =
-            err.retryAfterMs ?? Math.min(12_000, 600 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200));
+            err.retryAfterMs !== undefined
+              ? Math.min(30_000, err.retryAfterMs)
+              : Math.min(12_000, 600 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200));
           if (params.deadlineAtMs !== undefined && Date.now() + backoffMs >= params.deadlineAtMs - 100) {
             throw err;
           }
@@ -444,7 +447,13 @@ export class NvidiaClient {
           continue;
         }
 
-        const json = (await res.json()) as {
+        const json = (await res.json().catch((error: unknown) => {
+          if (!(error instanceof SyntaxError)) throw error;
+          throw new NvidiaApiError({
+            code: "PARSE_ERROR", message: "NVIDIA returned an invalid response body.",
+            retryable: false, model: params.model,
+          });
+        })) as {
           choices?: { message?: { content?: string } }[];
           usage?: {
             prompt_tokens?: number;
