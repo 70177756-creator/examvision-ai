@@ -40,8 +40,43 @@ export interface ExamQuestion {
   rubricCriteria: RubricCriterion[];
 }
 
+export interface ExamApprovalMetadata {
+  version: number;
+  digest: string;
+  draftId: string;
+  seriesId?: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  questionPaperDocumentId?: string | null;
+  officialSolutionDocumentId?: string | null;
+  sources?: {
+    id: string;
+    role: "paper" | "solution";
+    page: number;
+    fileId?: string;
+    filePage: number;
+    fileName?: string;
+  }[];
+}
+
+export interface ReviewAuditEntry {
+  at: string;
+  by: string;
+  action:
+    | "override"
+    | "approve"
+    | "reject"
+    | "return_regrade"
+    | "flag_manual"
+    | "reopen";
+  questionId?: string;
+  previousMarks?: number;
+  newMarks?: number;
+  reason: string;
+}
+
 export interface Exam {
-  approval?: {version:number;digest:string;draftId:string};
+  approval?: ExamApprovalMetadata;
   id: string;
   title: string;
   subject: string;
@@ -114,7 +149,16 @@ export interface StudentSubmission {
   percentage: number;
   overallConfidence: number; // 0.0 to 1.0
   needsHumanReview: boolean; // True if any question < 0.80 or page scan blurry
-  reviewStatus: "needs_review" | "auto_verified" | "teacher_approved";
+  reviewStatus:
+    | "needs_review"
+    | "auto_verified"
+    | "teacher_approved"
+    | "rejected"
+    | "regrade_requested";
+  rubricVersion?: number;
+  rubricDigest?: string;
+  auditTrail?: ReviewAuditEntry[];
+  auditReason?: string;
   scannedPages: ScannedPageRecord[];
   questionResults: GradedQuestionResult[];
   teacherNotes?: string;

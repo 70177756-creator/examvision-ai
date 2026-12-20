@@ -992,6 +992,7 @@ export function ExamDraftView({
           }}
           dirty={setDirty}
           back={() => setStep(4)}
+          onScan={onScan}
         />
       )}
     </div>

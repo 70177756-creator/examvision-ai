@@ -13,6 +13,7 @@ import {
 import {
   CriterionEvaluation,
   GradingRun,
+  ReviewAuditEntry,
   StructuredGradingOutput,
   RubricCriterion,
   ScannedPageRecord,
@@ -36,6 +37,9 @@ export interface GradedAnswerEvidenceJsonb {
   gradingEngine: string;
   assessment?: StructuredGradingOutput;
   selectedOption?: string;
+  rubricVersion?: number;
+  rubricDigest?: string;
+  auditTrail?: ReviewAuditEntry[];
 }
 
 // 1. users

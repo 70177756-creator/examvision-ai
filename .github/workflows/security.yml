@@ -38,6 +38,7 @@ jobs:
       - run: npm run test:scan-processing
       - run: npm run test:answer-mapping
       - run: npm run test:vision-mapping
+      - run: npm run test:workflow
       - run: npm run build
       - run: npm run lint
       - run: npm run test:import

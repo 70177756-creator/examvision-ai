@@ -289,6 +289,8 @@ async function publish(row: Row) {
       gradingEngine: r.gradingEngine,
       selectedOption: r.selectedOption,
       assessment: r.assessment,
+      rubricVersion: run.approval?.version,
+      rubricDigest: run.rubricVersion,
     },
   }));
   const awarded = fromMilliMarks(
@@ -297,9 +299,8 @@ async function publish(row: Row) {
   const maximum = fromMilliMarks(
     results.reduce((n, r) => n + toMilliMarks(r.maxMarks), 0),
   );
-  const status = results.some((r) => r.needsHumanReview)
-    ? "needs_review"
-    : "auto_verified";
+  // Every newly graded submission enters the Review Queue before final grade publication.
+  const status = "needs_review";
   const claim = sql`UPDATE grading_runs SET finished=true, revision=revision+1, updated_at=now()
     WHERE id=${row.id} AND owner_id=${row.ownerId} AND revision=${row.revision} AND NOT finished
       AND EXISTS (SELECT 1 FROM exams WHERE id=${row.examId} AND created_by=${row.ownerId})

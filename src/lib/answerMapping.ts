@@ -27,6 +27,25 @@ const norm = (v: unknown) =>
     .toLocaleLowerCase()
     .replace(/[().\s]/g, "");
 
+const normQuestionNum = (v: unknown) => {
+  const cleaned = norm(
+    String(v ?? "")
+      .normalize("NFKC")
+      .trim()
+      .replace(/^(?:question|ques|q|answer|ans|sol|solution)\s*[.#:-]?\s*/i, ""),
+  );
+  return /^\d+$/.test(cleaned) ? String(Number.parseInt(cleaned, 10)) : cleaned;
+};
+
+const normSection = (v: unknown) => {
+  const raw = String(v ?? "").normalize("NFKC").trim();
+  if (!raw) return "";
+  if (/^(?:question|ques|q|answer|ans|problem|prob)\s*[.#:-]?\s*\d+/i.test(raw)) {
+    return "";
+  }
+  return norm(raw);
+};
+
 export function mapAnswerSegments(
   candidates: OcrCandidate[],
   questions: ExamQuestion[],
@@ -37,15 +56,35 @@ export function mapAnswerSegments(
     const explicit = questions.find((q) => q.id === candidate.questionId);
     let matches: ExamQuestion[] = explicit ? [explicit] : [];
     if (!explicit && candidate.questionNumber) {
-      const n = norm(candidate.questionNumber),
+      const n = normQuestionNum(candidate.questionNumber),
         sub = norm(candidate.subQuestionNumber),
-        section = norm(candidate.sectionId);
+        section = normSection(candidate.sectionId);
       matches = questions.filter((q) => {
-        const [group, number, part] = (q.sourceNumber ?? []).map(norm);
+        const [rawGroup, rawNumber, rawPart] = q.sourceNumber ?? [];
+        const group = normSection(rawGroup);
+        const number = normQuestionNum(rawNumber);
+        const part = norm(rawPart);
         return (
-          (number || norm(q.number)) === n && (!sub || part === sub) && (!section || group === section)
+          (number || normQuestionNum(q.number)) === n &&
+          (!sub || part === sub) &&
+          (!section || !group || group === section)
         );
       });
+      // Fallback: if student answered subparts (a)..(d) of a parent-only question (part === ""),
+      // map those subparts to the parent question when no subpart question exists.
+      if (matches.length === 0 && sub) {
+        matches = questions.filter((q) => {
+          const [rawGroup, rawNumber, rawPart] = q.sourceNumber ?? [];
+          const group = normSection(rawGroup);
+          const number = normQuestionNum(rawNumber);
+          const part = norm(rawPart);
+          return (
+            !part &&
+            (number || normQuestionNum(q.number)) === n &&
+            (!section || !group || group === section)
+          );
+        });
+      }
     }
     const status = matches.length === 1 ? "mapped" : matches.length > 1 ? "ambiguous" : "unmapped";
     const selected = candidate.selectedOption?.toUpperCase();
@@ -97,7 +136,18 @@ export function combineConfirmedSegments(segments: OcrAnswerSegment[]) {
       [...byQuestion].map(([id, items]) => [
         id,
         items
-          .map((x) => x.text)
+          .map((x) => {
+            const t = x.text.trim();
+            if (!t) return "";
+            if (
+              items.length > 1 &&
+              x.subQuestionNumber &&
+              !/^\s*\(?[a-z0-9ivx]+\s*[).:-]/i.test(t)
+            ) {
+              return `(${x.subQuestionNumber.trim()}) ${t}`;
+            }
+            return x.text;
+          })
           .filter(Boolean)
           .join("\n"),
       ]),

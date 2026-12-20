@@ -19,6 +19,7 @@
     "test:security": "esbuild tests/security.test.cts --bundle --platform=node --packages=external --outfile=.security-test.cjs && node --test .security-test.cjs",
     "test:deployment-config": "esbuild tests/deploymentConfig.test.cts --bundle --platform=node --packages=external --alias:@/lib/deploymentConfig=./src/lib/deploymentConfig.ts --alias:@/db=./src/db/index.ts --alias:@/types/exam=./src/types/exam.ts --outfile=.deployment-config-test.cjs && node --test .deployment-config-test.cjs",
     "test:grader": "node --experimental-strip-types --import ./tests/register-ts-loader.mjs --test tests/nvidiaLlmGrader.test.mjs tests/gradingPhase3C.test.mjs",
+    "test:workflow": "esbuild tests/matchingAndBatchWorkflow.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.workflow-test.cjs && node --test .workflow-test.cjs",
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
     "test:import": "esbuild tests/approval.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.import-test.cjs && node scripts/test-import.cjs"
