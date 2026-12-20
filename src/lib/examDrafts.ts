@@ -17,7 +17,7 @@ import { assembleDraft } from "./draftMatching";
 import { NvidiaApiError } from "./nvidiaClient";
 import { extractReference } from "./referenceExtraction";
 import { referencePdf } from "./referencePdf";
-import { limit, RequestError } from "./security";
+import { limit, positive, RequestError } from "./security";
 import { pagesLimit, validateUpload } from "./uploads";
 import { validateRubric } from "./rubricValidation";
 
@@ -105,6 +105,7 @@ export async function readDrafts(owner: string, id: string | null) {
   }
   const { db } = await getDbConnection();
   return {
+    limits: { bytes: positive("UPLOAD_BYTES", 3000000, 3000000), pages: pagesLimit() },
     drafts: await db!
       .select({
         id: drafts.id,
@@ -420,12 +421,16 @@ export async function changeDraft(
     } else {
       const bytes = Buffer.from(await cmd.file.arrayBuffer());
       const mime = cmd.file.type;
+      const contentHash = createHash("sha256").update(bytes).digest("hex");
+      // A retry after a lost response must not append the same source twice.
+      if (pages.some(p => p.role === role && p.contentHash === contentHash))
+        return view(row);
       count =
         mime === "application/pdf"
           ? (await referencePdf(bytes)).count
           : await validateUpload(bytes, mime);
       if (offset + count > pagesLimit()) throw new RequestError(413);
-      source = { mime, fileId: await storeReference(bytes, mime) };
+      source = { mime, contentHash, fileId: await storeReference(bytes, mime) };
     }
     if (offset + count > pagesLimit()) throw new RequestError(413);
     for (let i = 1; i <= count; i++)

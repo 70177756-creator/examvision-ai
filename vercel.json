@@ -3,7 +3,8 @@
   "git": {
     "deploymentEnabled": {
       "refactor/llm-only-architecture": false,
-      "release/production-candidate": false
+      "release/production-candidate": false,
+      "fix/exam-import-pipeline": false
     }
   },
   "functions": {

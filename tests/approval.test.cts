@@ -630,3 +630,61 @@ test("release journey: login, private sources, optional approval, scan, OCR corr
   assert.ok((await require("pdf-lib").PDFDocument.load(bytes)).getPageCount()>=1);
   if(process.env.EXAMVISION_TEST_CHROME)await require("./scannerBrowser.cts")(image,id,exam.id);
 });
+
+// The browser loads the real compiled UI. API requests go to the isolated
+// handlers above, including when checking assets served by the live release.
+if (process.env.EXAMVISION_UI_ORIGIN) {
+  for (const width of [1280, 390]) {
+    test("import workflow at " + width + "px", async t => {
+      const previous = global.fetch;
+      const priorToken = token;
+      token = a;
+      t.after(() => { token = priorToken; global.fetch = previous; });
+      let reply;
+      global.fetch = async url => {
+        assert.equal(url,"https://integrate.api.nvidia.com/v1/chat/completions");
+        return Response.json({choices:[{message:{content:JSON.stringify(reply)}}]});
+      };
+      await require("./importBrowser.cts")({
+        request, width, responseFor(role) {
+          reply = output(role === "paper" ? q : sol);
+        }
+      });
+    });
+  }
+}
+
+const { buildExamPrepPipeline, buildGradingRunPipeline, buildScannerPipeline } = require("../src/lib/pipelineState");
+test("progress distinguishes interrupted extraction, manual completion and approval", () => {
+  const draft = {pages:[{role:"paper",state:"done"},{role:"solution",state:"failed",attempts:1}]};
+  const stages = buildExamPrepPipeline({draft,step:4});
+  assert.equal(stages[1].action.kind,"retry_extract");
+  assert.deepEqual(stages.map(s=>s.status),["completed","failed","pending","pending","pending","pending"]);
+  assert.equal(stages[1].progress.current,1);
+  assert.equal(buildExamPrepPipeline({draft,step:5,dirty:true})[2].statusText,"Unsaved edits");
+  const approved = buildExamPrepPipeline({draft:{...draft,lifecycle:"approved",rubricVersion:3}});
+  assert.equal(approved[1].statusText,"Completed manually");
+  assert.equal(approved[2].statusText,"Approved v3");
+  assert.equal(approved[3].status,"waiting_teacher");
+  const existing = buildExamPrepPipeline({exam:{approval:{version:3},questions:[{}]}});
+  assert.equal(existing[0].action.kind,"upload_papers");
+  assert.equal(existing[1].statusText,"Questions verified");
+  assert.equal(existing[3].action.kind,"scan_papers");
+});
+test("scanner and grading progress require persisted evidence and explicit teacher approval", () => {
+  const scan = {scannedPages:[{ocrStatus:"complete"}],unresolved:1,pagesConfirmed:false};
+  assert.equal(buildScannerPipeline(scan)[0].status,"waiting_teacher");
+  assert.equal(buildScannerPipeline(scan)[1].action.kind,"review_ocr");
+  const progress = {scannedPages:[],approval:{version:2},items:[{result:{}},{state:"failed"}]};
+  const stages = buildGradingRunPipeline({progress,busy:false});
+  assert.equal(stages[2].statusText,"Approved v2");
+  assert.equal(stages[3].status,"failed");
+  assert.equal(stages[3].progress.current,1);
+  assert.equal(stages[4].status,"pending");
+  assert.equal(buildGradingRunPipeline({progress,busy:true})[3].status,"processing");
+  const submission = {reviewStatus:"needs_review",totalAwarded:5,totalMax:8,percentage:62.5};
+  const completed = {progress:{...progress,items:[{result:{}},{result:{}}],isComplete:true,submission},busy:false};
+  assert.equal(buildGradingRunPipeline(completed)[5].status,"pending");
+  submission.reviewStatus = "teacher_approved";
+  assert.equal(buildGradingRunPipeline(completed)[5].statusText,"5/8 (62.5%)");
+});

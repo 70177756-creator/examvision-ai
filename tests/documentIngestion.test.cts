@@ -407,7 +407,11 @@ if (live) {
     );
     const exams = async () => (await db.execute(sql`select * from exams`)).rows;
     const beforeRows = await exams();
-    let d = await ok(form(await create(), await image(), "image/png"));
+    const original = await image();
+    let d = await ok(form(await create(), original, "image/png"));
+    const duplicate = await ok(form(d, original, "image/png"));
+    assert.equal(duplicate.revision, d.revision);
+    assert.deepEqual(duplicate.pages, d.pages);
     d = await ok(form(d, await pdf(), "application/pdf", "solution"));
     const fid = d.pages[1].fileId;
     token = b;

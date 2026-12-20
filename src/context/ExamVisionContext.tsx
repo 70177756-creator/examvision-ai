@@ -27,6 +27,7 @@ interface ExamVisionContextValue {
   setQuota: React.Dispatch<React.SetStateAction<UserQuotaSnapshot | null>>;
   appConfig: GlobalAppConfig;
   loading: boolean;
+  stateError: boolean;
   selectedReviewId: string | null;
   setSelectedReviewId: (id: string | null) => void;
   selectedScannerExamId: string;
@@ -157,6 +158,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
   const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [quota, setQuota] = useState<UserQuotaSnapshot | null>(null);
   const [appConfig, setAppConfig] = useState<GlobalAppConfig>(DEFAULT_APP_CONFIG);
+  const [stateError, setStateError] = useState(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [selectedScannerExamId, setSelectedScannerExamId] = useState<string>("");
@@ -175,6 +177,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
       const res = await fetch("/api/state", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
+        setStateError(false);
         setCurrentUser(data.currentUser || null);
         setExams(data.exams || []);
         setSubmissions(data.submissions || []);
@@ -188,7 +191,9 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         } else {
           setSelectedScannerExamId("");
         }
-      }
+      } else setStateError(true);
+    } catch {
+      setStateError(true);
     } finally {
       setLoading(false);
     }
@@ -408,16 +413,21 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         return { ok: false, error: "Network error. Please check your connection." };
       }
     },
-    [notify, refreshState]
+    [notify, refreshState, setActiveSection]
   );
 
   const logout = useCallback(async () => {
-    sessionStorage.removeItem("examvision-scanner-draft-v1");
-    await fetch("/api/auth", {
+    const response = await fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "logout" }),
     }).catch(() => undefined);
+    if (!response?.ok) {
+      notify("Sign out failed. Stay on this device and retry when connected.");
+      return;
+    }
+    sessionStorage.removeItem("examvision-scanner-draft-v1");
+    setStateError(false);
     setCurrentUser(null);
     setExams([]);
     setSubmissions([]);
@@ -433,7 +443,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         // ignore
       }
     }
-  }, []);
+  }, [notify]);
 
   return (
     <ExamVisionContext.Provider
@@ -447,6 +457,7 @@ export function ExamVisionProvider({ children }: { children: React.ReactNode }) 
         setQuota,
         appConfig,
         loading,
+        stateError,
         selectedReviewId,
         setSelectedReviewId,
         selectedScannerExamId,

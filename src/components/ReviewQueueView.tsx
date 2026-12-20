@@ -175,23 +175,31 @@ export function ReviewQueueView() {
     });
   };
 
+  const [approving, setApproving] = useState(false);
   const handleApprovePaper = async () => {
-    if (!activeSub) return;
+    if (!activeSub || grading.busy || approving || activeSub.reviewStatus === "teacher_approved") return;
     if(activeSub.questionResults.some(q=>answerEdits[q.questionId]!==q.extractedText||Number(scoreOverrides[q.questionId])!==q.awardedMarks)){
       notify("Save edited answers and marks before approval.");return;
     }
     if(!window.confirm("Finalize the saved marks for "+activeSub.studentName+"?"))return;
-    const approvedQuestions = activeSub.questionResults.map((q) => ({
-      ...q,
-      needsHumanReview: false,
-    }));
-    const saved = await updateSubmission({
-      ...activeSub,
-      questionResults: approvedQuestions,
-      needsHumanReview: false,
-      reviewStatus: "teacher_approved",
-    });
-    if (saved) {setActiveTab("all");setSelectedReviewId(activeSub.id);notify(`Approved marksheet for ${activeSub.studentName}.`);}
+    setApproving(true);
+    try {
+      const approvedQuestions = activeSub.questionResults.map((q) => ({
+        ...q,
+        needsHumanReview: false,
+      }));
+      const saved = await updateSubmission({
+        ...activeSub,
+        questionResults: approvedQuestions,
+        needsHumanReview: false,
+        reviewStatus: "teacher_approved",
+      });
+      if (saved) {setActiveTab("all");setSelectedReviewId(activeSub.id);notify(`Approved marksheet for ${activeSub.studentName}.`);}
+    } catch {
+      notify("Could not confirm approval. Reload to check the saved marks before retrying.");
+    } finally {
+      setApproving(false);
+    }
   };
 
   if (submissions.length === 0) {
@@ -229,6 +237,7 @@ export function ReviewQueueView() {
     <div className="flex flex-col gap-5">
       {activeSub && (
         <GradingPipeline
+          disabled={grading.busy || approving}
           title="Submission Review Pipeline"
           subtitle={`${activeSub.studentName} (${activeSub.rollNumber}) · ${activeExam?.title || "Examination"}`}
           stages={buildReviewPipeline({
@@ -389,6 +398,7 @@ export function ReviewQueueView() {
                   {activeSub.reviewStatus !== "teacher_approved" && (
                     <button
                       type="button"
+                      disabled={grading.busy || approving}
                       onClick={handleApprovePaper}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-emerald text-white hover:opacity-95 text-xs font-semibold shadow-sm"
                     >
@@ -456,7 +466,7 @@ export function ReviewQueueView() {
                         </label>
                         <button
                           type="button"
-                          disabled={grading.busy}
+                          disabled={grading.busy || approving}
                           onClick={() => handleRegradeAnswer(qr)}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-light-primary hover:underline disabled:opacity-50"
                         >

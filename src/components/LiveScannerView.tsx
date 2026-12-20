@@ -141,16 +141,22 @@ export function LiveScannerView() {
     setActiveSection("grading-review");
   });
   const isGrading = grading.busy;
+  const [runsError, setRunsError] = useState(false);
+  const [runsAttempt, setRunsAttempt] = useState(0);
   useEffect(() => {
     if (isGrading || !currentUser) return;
     const controller = new AbortController();
+    setRunsError(false);
     fetch("/api/grade", { signal: controller.signal, cache: "no-store" })
       .then(async (res) => {
-        if (res.ok) setUnfinished((await res.json()).runs);
+        if (!res.ok) throw Error();
+        const { runs } = await res.json();
+        if (!Array.isArray(runs)) throw Error();
+        if (!controller.signal.aborted) setUnfinished(runs);
       })
-      .catch(() => {});
+      .catch(() => { if (!controller.signal.aborted) setRunsError(true); });
     return () => controller.abort();
-  }, [isGrading, currentUser]);
+  }, [isGrading, currentUser, runsAttempt]);
   const [isScanningFile, setIsScanningFile] = useState(false);
   const [uploadFailures, setUploadFailures] = useState<
     { id: string; file: File; message: string; replaceId?: string }[]
@@ -170,6 +176,7 @@ export function LiveScannerView() {
   const uploadedFileKeys = useRef(new Set<string>());
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
   const [pagesConfirmed, setPagesConfirmed] = useState(false);
+  const [restoredPages, setRestoredPages] = useState<ScannedPageRecord[]>([]);
   const [restoreDone, setRestoreDone] = useState(false);
   const [cropEditor, setCropEditor] = useState<CropEditorState | null>(null);
   const [compareOriginalId, setCompareOriginalId] = useState<string | null>(null);
@@ -211,18 +218,18 @@ export function LiveScannerView() {
           setOptionalSelections(draft.optional ?? {});
           setStudentName(draft.studentName ?? "");
           setRollNumber(draft.rollNumber ?? "");
-          setScannedPages(
-            draft.pages
+          const restored = draft.pages
               .filter((p) => p.previewDataUrl?.startsWith("/api/files/"))
-              .map((p, i) => ({ ...p, pageNumber: i + 1 })),
-          );
+              .map((p, i) => ({ ...p, pageNumber: i + 1 }));
+          setRestoredPages(restored);
+          setScannedPages(restored);
         } else sessionStorage.removeItem("examvision-scanner-draft-v1");
       }
     } catch {
       sessionStorage.removeItem("examvision-scanner-draft-v1");
     }
     setRestoreDone(true);
-  }, [exams, restoreDone, setSelectedScannerExamId, currentUser]);
+  }, [exams, restoreDone, setSelectedScannerExamId, currentUser, currentExam?.id]);
 
   useEffect(() => {
     if (!restoreDone) return;
@@ -254,11 +261,11 @@ export function LiveScannerView() {
   ]);
 
   useEffect(() => {
-    if (!restoreDone || !scannedPages.length) return;
+    if (!restoredPages.length) return;
     let active = true;
     setSaving(true);
     void Promise.all(
-      scannedPages.map(async (page) => {
+      restoredPages.map(async (page) => {
         const r = await fetch("/api/scan/pages/" + page.id + "/answers", { cache: "no-store" });
         if (!r.ok) throw Error();
         const data = await r.json();
@@ -302,7 +309,7 @@ export function LiveScannerView() {
     return () => {
       active = false;
     };
-  }, [restoreDone]);
+  }, [restoredPages, notify]);
 
   const applyExtractedAnswers = useCallback(
     (
@@ -390,14 +397,18 @@ export function LiveScannerView() {
     return () => stopCamera();
   }, [stopCamera]);
 
-  const refreshCameraDevices = async () => {
-    if (!navigator.mediaDevices?.enumerateDevices) return;
-    const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
-      (d) => d.kind === "videoinput",
-    );
-    setCameraDevices(devices);
-    if (!selectedCameraId && devices[0]) setSelectedCameraId(devices[0].deviceId);
-  };
+  const refreshCameraDevices = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = (await navigator.mediaDevices.enumerateDevices()).filter(
+        (d) => d.kind === "videoinput",
+      );
+      setCameraDevices(devices);
+      if (devices[0]) setSelectedCameraId(current => current || devices[0].deviceId);
+    } catch {
+      setCameraError("Could not list cameras. Check camera permissions or upload an image.");
+    }
+  }, []);
 
   const startCamera = async (
     preferredFacing: "environment" | "user" = facingMode,
@@ -454,7 +465,7 @@ export function LiveScannerView() {
     const refresh = () => void refreshCameraDevices();
     navigator.mediaDevices.addEventListener("devicechange", refresh);
     return () => navigator.mediaDevices.removeEventListener("devicechange", refresh);
-  }, [cameraActive]);
+  }, [cameraActive, refreshCameraDevices]);
 
   const toggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0] as
@@ -1278,6 +1289,7 @@ export function LiveScannerView() {
   return (
     <div className="flex flex-col gap-5">
       <GradingPipeline
+        disabled={grading.busy || saving || isScanningFile}
         title="Scan & Grade Pipeline"
         subtitle={
           currentExam
@@ -1289,6 +1301,8 @@ export function LiveScannerView() {
           scannedPages,
           pagesConfirmed,
           ocrBusy: ocrPageId !== null,
+          unresolved: confirmation.unresolved.length,
+          uploading: isScanningFile,
           uploadError:
             (cameraCaptureFailure ? "Camera capture failed. Retry capture." : null) ||
             uploadFailures[0]?.message ||
@@ -1301,20 +1315,11 @@ export function LiveScannerView() {
           if (kind === "approve_rubric") setActiveSection("create-exam");
           if (kind === "approve_paper") setActiveSection("grading-review");
           if (kind === "open_results") setActiveSection("analytics");
-          if (
-            (kind === "resume_grading" || kind === "retry_grading") &&
-            grading.progress
-          ) {
-            const target = grading.progress.items.find(
-              (i) => i.state === "failed" || i.state === "pending"
-            );
-            void grading.run({
-              runId: grading.progress.runId,
-              revision: grading.progress.revision,
-              questionId: target?.question.id,
-              mode: target ? "step" : "finish",
-            });
+          if (kind === "review_ocr") {
+            document.getElementById("scan-answer-review")?.focus();
           }
+          if (kind === "resume_grading" && grading.progress)
+            void grading.run({runId: grading.progress.runId, mode:"status"});
         }}
       />
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1587,6 +1592,7 @@ export function LiveScannerView() {
               <button
                 type="button"
                 onClick={() => {
+                  setRestoredPages([]);
                   setScannedPages([]);
                   setAnswerSegments([]);
                   setSaving(false);
@@ -1609,6 +1615,7 @@ export function LiveScannerView() {
               I confirm this page sequence is complete and in the correct order.
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <span id="scan-answer-review" tabIndex={-1} className="block scroll-mt-24 font-semibold">Review pages and answer mappings</span>
               {scannedPages.map((pg, index) => (
                 <div
                   key={pg.id}
@@ -2249,7 +2256,10 @@ export function LiveScannerView() {
           ))}
         </div>
 
-        <GradingPanel {...grading} />
+        <GradingPanel {...grading} showPipeline={false} />
+        {runsError && <p role="alert">Could not load unfinished grading runs.{" "}
+          <button type="button" className="underline" onClick={() => setRunsAttempt(n => n + 1)}>Try again</button>
+        </p>}
         {unfinished
           .filter((r) => r.id !== grading.progress?.runId)
           .map((r) => (

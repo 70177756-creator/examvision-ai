@@ -87,7 +87,8 @@ export function GradingPanel({
   busy,
   error,
   run,
-}: ReturnType<typeof useGrading>) {
+  showPipeline = true,
+}: ReturnType<typeof useGrading> & { showPipeline?: boolean }) {
   if (!progress && !error && !busy) return null;
   const scored = progress?.items.filter((i) => i.result).length ?? 0;
   return (
@@ -95,23 +96,16 @@ export function GradingPanel({
       className="space-y-3 rounded-md border border-light-outline-variant bg-light-surface-container-low p-3 text-sm"
       aria-live="polite"
     >
-      <GradingPipeline
+      {showPipeline && <GradingPipeline disabled={busy}
         compact
         title="Live AI Grading Run"
         subtitle={progress ? `${progress.studentName} · ${scored} of ${progress.items.length} questions scored` : "Preparing grading run"}
         stages={buildGradingRunPipeline({ progress, busy, error })}
         onAction={(kind) => {
-          if ((kind === "resume_grading" || kind === "retry_grading") && progress) {
-            const target = progress.items.find((i) => i.state === "failed" || i.state === "pending");
-            void run({
-              runId: progress.runId,
-              revision: progress.revision,
-              questionId: target?.question.id,
-              mode: target ? "step" : "finish",
-            });
-          }
+          if (kind === "resume_grading" && progress)
+            void run({mode: "status", runId: progress.runId});
         }}
-      />
+      />}
       {error && (
         <p role="alert" className="text-light-error">
           {error}

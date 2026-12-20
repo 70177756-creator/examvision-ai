@@ -1,5 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  ReferencePicker,
+  checkedFiles,
+  defaultLimits,
+} from "./ReferencePicker";
 import { RubricEditor } from "./RubricEditor";
 import { GradingPipeline } from "./GradingPipeline";
 import { buildExamPrepPipeline } from "@/lib/pipelineState";
@@ -36,8 +41,10 @@ async function api(body?: object, id = "") {
   );
   if (!res.ok) {
     const messages: Record<number, string> = {
-      400: "Check your fields or export the file as a standard PDF, PNG or JPEG.",
+      400: "Check your fields or export the file as a standard PDF, PNG, JPEG or WebP.",
+      503: "Document service unavailable. Reopen this draft to check what was saved before retrying.",
       401: "Sign in again to resume this draft.",
+      408: "Document processing timed out. Check saved pages or retry with a smaller file.",
       409: "Draft changed. Reopen it to load the saved version.",
       413: "Limit exceeded. Reduce file size, dimensions, pages or edit length.",
       429: "Processing limit reached. Wait and resume this draft.",
@@ -50,7 +57,17 @@ async function api(body?: object, id = "") {
   return res.json();
 }
 
-export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => void; onApproved?:()=>Promise<void>;onScan?:(id:string)=>Promise<void> }) {
+export function ExamDraftView({
+  initialFiles,
+  onClose,
+  onApproved,
+  onScan,
+}: {
+  initialFiles?: File[];
+  onClose: () => void;
+  onApproved?: () => Promise<void>;
+  onScan?: (id: string) => Promise<void>;
+}) {
   const [list, setList] = useState<
     {
       id: string;
@@ -62,7 +79,16 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
   >([]);
   const [draft, setDraft] = useState<DraftView>();
   const [step, setStep] = useState(1);
-  const [files, setFiles] = useState<File[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const [limits, setLimits] = useState(defaultLimits);
+  const [files, setFiles] = useState<File[]>(initialFiles ?? []);
+  const pendingFiles = useRef(initialFiles);
+  const [selectionError, setSelectionError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [operation, setOperation] = useState<"upload" | "extract">();
+  const locked = useRef(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -70,11 +96,47 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
   const [reload, setReload] = useState(0);
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setListError("");
     api()
-      .then((r) => setList(r.drafts))
-      .catch(() => setError("Could not load saved drafts."));
-  }, []);
+      .then((r) => {
+        if (!active) return;
+        setList(r.drafts);
+        const nextLimits = r.limits ?? defaultLimits;
+        setLimits(nextLimits);
+        if (pendingFiles.current?.length) {
+          try {
+            setFiles(checkedFiles(pendingFiles.current, nextLimits, 0));
+          } catch (e) {
+            setFiles([]);
+            setSelectionError((e as Error).message);
+          }
+        }
+      })
+      .catch(() => {
+        if (active)
+          setListError("Could not load saved drafts or upload limits.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt]);
+  useEffect(() => {
+    if (!busy && !dirty && !files.length && !typed.trim()) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [busy, dirty, files, typed]);
   async function run(task: () => Promise<void>) {
+    if (locked.current) return;
+    locked.current = true;
     setBusy(true);
     setMessage("");
     setError("");
@@ -84,6 +146,8 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
       setMessage("");
       setError(e instanceof Error ? e.message : "Reopen this draft to resume.");
     } finally {
+      locked.current = false;
+      setOperation(undefined);
       setBusy(false);
     }
   }
@@ -94,9 +158,56 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
   }
   const pages = draft?.pages ?? [];
   const done = pages.filter((p) => p.state === "done").length;
-  const role = step === 2 ? "paper" : "solution";
+  const role = step === 3 ? "solution" : "paper";
   const count = pages.filter((p) => p.role === role).length;
+  function selectFiles(selected: File[]) {
+    setError("");
+    try {
+      const validated = checkedFiles(selected, limits, count);
+      pendingFiles.current = validated;
+      setFiles(validated);
+      setSelectionError("");
+    } catch (e) {
+      setSelectionError(
+        (e as Error).message +
+          (files.length ? " Your previous selection is still queued." : ""),
+      );
+    }
+  }
+  const selection = (
+    <div className="grid min-w-0 gap-2" aria-live="polite">
+      {selectionError && (
+        <p role="alert" className="text-red-700">
+          {selectionError}
+        </p>
+      )}
+      {files.map((file, index) => (
+        <div
+          key={index}
+          className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 p-3"
+        >
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {file.name} ({Math.ceil(file.size / 1000)} KB)
+          </span>
+          <button
+            type="button"
+            disabled={busy}
+            aria-label={"Remove " + file.name}
+            className="font-semibold text-red-700"
+            onClick={() => {
+              pendingFiles.current = files.filter((_, i) => i !== index);
+              setFiles(pendingFiles.current);
+              setSelectionError("");
+            }}
+          >
+            Remove
+          </button>
+        </div>
+      ))}
+    </div>
+  );
   async function processPages(d: DraftView, retryId?: string) {
+    setOperation("extract");
     setStep(4);
     if (retryId)
       d = await save({
@@ -128,28 +239,73 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
           disabled={busy}
           className="text-light-primary font-semibold"
           onClick={() => {
-            if (!dirty || confirm("Discard unsaved rubric changes?")) onClose();
+            if (
+              (!dirty && !files.length && !typed.trim()) ||
+              confirm("Discard unsaved changes and file selections?")
+            )
+              onClose();
           }}
         >
           Back to examinations
         </button>
       </header>
+      {step === 1 && (
+        <ReferencePicker
+          hidden
+          inputRef={picker}
+          label="Choose question paper"
+          select={selectFiles}
+        />
+      )}
       <GradingPipeline
         title="Exam Preparation Pipeline"
-        subtitle={draft ? ((draft as { examTitle?: string }).examTitle || "Active examination draft") : "Upload question paper and official solution to begin"}
-        stages={buildExamPrepPipeline({ draft, step, busy, message, error, dirty })}
+        subtitle={
+          draft?.details.title ??
+          "Select a question paper, then enter examination details"
+        }
+        disabled={busy}
+        stages={buildExamPrepPipeline({
+          draft,
+          step,
+          operation,
+          message,
+          error,
+          dirty,
+          queued: files.length,
+          canScan: !!onScan,
+        })}
         onAction={(kind) => {
           if (kind === "retry_extract" && draft) {
-            const failed = draft.pages.find((p) => p.state === "failed");
+            const failed = draft.pages.find(
+              (p) => p.state === "failed" && p.attempts < 3,
+            );
             if (failed) void run(() => processPages(draft, failed.id));
-          } else if (kind === "scan_papers" && draft && onScan) {
-            const targetId = (draft as { approvedExamId?: string }).approvedExamId || draft.examDraftId;
-            void onScan(targetId);
+          } else if (
+            kind === "scan_papers" &&
+            draft?.approvedExamId &&
+            onScan
+          ) {
+            void run(() => onScan(draft.approvedExamId!));
           } else if (kind === "upload_papers") {
-            setStep(2);
+            picker.current?.click();
+          } else if (kind === "approve_rubric") {
+            setStep(5);
           }
         }}
       />
+      {loading && <p role="status">Loading saved drafts…</p>}
+      {listError && (
+        <p role="alert">
+          {listError}{" "}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => setLoadAttempt((n) => n + 1)}
+          >
+            Try again
+          </button>
+        </p>
+      )}
       <ol className="grid grid-cols-1 sm:grid-cols-5 gap-1">
         {steps.map((name, i) => (
           <li
@@ -175,7 +331,14 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
       )}
       {step === 1 && (
         <>
-          {list.length > 0 && (
+          {selection}
+          {files.length > 0 && (
+            <p>
+              Question paper selected. Enter the details below, then save the
+              paper in your private draft.
+            </p>
+          )}
+          {list.length > 0 && !files.length && (
             <label>
               Resume a saved draft
               <select
@@ -187,10 +350,11 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
                   if (id)
                     void run(async () => {
                       const d = await save(undefined, id);
+                      setSelectionError("");
                       setStep(
                         d.complete || d.rubric
                           ? 5
-                          : d.pages.some((p) => p.attempts)
+                          : d.pages.some((p) => p.role === "solution")
                             ? 4
                             : d.pages.some((p) => p.role === "paper")
                               ? 3
@@ -255,7 +419,10 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
                 maxLength={3000}
               />
             </label>
-            <button className={button} disabled={busy}>
+            <button
+              className={button}
+              disabled={busy || loading || !!listError}
+            >
               Create private draft
             </button>
           </form>
@@ -267,25 +434,18 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
             {steps[step - 1]} &middot; {count} pages saved
           </h3>
           <p>
-            Upload in reading order. PDF, JPG, PNG or WebP up to 3 MB per file
-            and 6 pages per document by default. Remove personal details first.
-            Page images go to NVIDIA during extraction.
+            Upload in reading order. PDF, JPG, PNG or WebP up to{" "}
+            {limits.bytes / 1_000_000} MB per file and {limits.pages} pages per
+            document. Choosing again replaces the pending selection. Remove
+            personal details first. Page images go to NVIDIA during extraction.
           </p>
-          <input
-            key={count}
+          <ReferencePicker
+            inputRef={picker}
             disabled={busy}
-            aria-label={steps[step - 1]}
-            className="w-full"
-            type="file"
-            multiple
-            accept="application/pdf,image/jpeg,image/png,image/webp"
-            onChange={(e) => setFiles(Array.from(e.target.files || []))}
+            label={steps[step - 1]}
+            select={selectFiles}
           />
-          {files.map((f, i) => (
-            <p key={i}>
-              {f.name} ({Math.ceil(f.size / 1000)} KB)
-            </p>
-          ))}
+          {selection}
           {step === 3 && (
             <label>
               Or type an official solution with question numbers
@@ -304,7 +464,11 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
             {step === 3 && (
               <button
                 disabled={busy || !!files.length}
-                onClick={() => setStep(2)}
+                onClick={() => {
+                  setSelectionError("");
+                  setError("");
+                  setStep(2);
+                }}
               >
                 Back to paper
               </button>
@@ -317,11 +481,20 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
               }
               onClick={() =>
                 void run(async () => {
+                  setOperation("upload");
+                  setSelectionError("");
                   let d = draft;
+                  if (
+                    count +
+                      files.length +
+                      Number(step === 3 && !!typed.trim()) >
+                    limits.pages
+                  )
+                    throw Error("Too many pages for this document.");
                   for (const [i, file] of files.entries()) {
-                    if (file.size > 3000000)
+                    if (file.size > limits.bytes)
                       throw Error(
-                        "Compress " + file.name + " to 3 MB or less.",
+                        "Compress " + file.name + " to the file size limit.",
                       );
                     setMessage("Uploading " + (i + 1) + " of " + files.length);
                     const body = new FormData();
@@ -329,8 +502,13 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
                     body.set("role", role);
                     body.set("id", d.examDraftId);
                     body.set("revision", String(d.revision));
+                    const revision = d.revision;
                     d = await save(body);
                     setFiles(files.slice(i + 1));
+                    if (revision === d.revision)
+                      throw Error(
+                        "That file was already saved. Check the source pages below before continuing.",
+                      );
                   }
                   if (step === 3 && typed.trim()) {
                     await save({ ...ref(d), action: "typed", text: typed });
@@ -354,6 +532,7 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
           <progress
             className="w-full accent-light-primary"
             max={pages.length}
+            aria-label="Pages extracted"
             value={done}
           />
           <p>
@@ -462,7 +641,15 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
           ))}
         </section>
       )}
-      {draft?.approvedExamId&&draft.lifecycle==="approved"&&onScan&&<button className={button} disabled={busy} onClick={()=>void run(()=>onScan(draft.approvedExamId!))}>Scan papers for this approved examination</button>}
+      {draft?.approvedExamId && draft.lifecycle === "approved" && onScan && (
+        <button
+          className={button}
+          disabled={busy}
+          onClick={() => void run(() => onScan(draft.approvedExamId!))}
+        >
+          Scan papers for this approved examination
+        </button>
+      )}
       {draft && step === 5 && (
         <RubricEditor
           key={draft.examDraftId + ":" + draft.revision + ":" + reload}
@@ -472,7 +659,10 @@ export function ExamDraftView({ onClose,onApproved,onScan }: { onClose: () => vo
           api={api}
           update={(v) => {
             setDraft(v);
-            if(v.lifecycle==="approved")void onApproved?.().catch(()=>setError("Approved. Refresh to load the new examination."));
+            if (v.lifecycle === "approved")
+              void onApproved?.().catch(() =>
+                setError("Approved. Refresh to load the new examination."),
+              );
             setReload((n) => n + 1);
           }}
           dirty={setDirty}

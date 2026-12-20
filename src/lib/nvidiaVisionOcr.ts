@@ -262,13 +262,4 @@ export async function runNvidiaVisionHandwritingOcr(
       errorCode: "provider_unavailable",
     };
   }
-
-  return {
-    usedVisionApi: false,
-    provider: "nvidia-nim-vision",
-    model: NVIDIA_VISION_MODELS[0],
-    rawTranscript: "",
-    answersByQuestionId: {},
-    error: "Vision OCR provider unavailable.",
-  };
 }

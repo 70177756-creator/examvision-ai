@@ -7,7 +7,7 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
-    "lint": "next lint",
+    "lint": "eslint src tests",
     "test:approval": "esbuild tests/approval.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.approval-test.cjs && node --test tests/approvalAtomic.test.cjs .approval-test.cjs",
     "test:scanner": "node --test tests/scannerCore.test.mjs && esbuild tests/scannerApi.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.scanner-api-test.cjs && node --test .scanner-api-test.cjs",
     "test:image": "esbuild tests/imageProcessing.test.cts --bundle --platform=node --packages=external --alias:@/db=./src/db/index.ts --alias:@/types/exam=./src/types/exam.ts --outfile=.image-test.cjs && node --test .image-test.cjs",
@@ -20,7 +20,8 @@
     "test:deployment-config": "esbuild tests/deploymentConfig.test.cts --bundle --platform=node --packages=external --alias:@/lib/deploymentConfig=./src/lib/deploymentConfig.ts --alias:@/db=./src/db/index.ts --alias:@/types/exam=./src/types/exam.ts --outfile=.deployment-config-test.cjs && node --test .deployment-config-test.cjs",
     "test:grader": "node --experimental-strip-types --import ./tests/register-ts-loader.mjs --test tests/nvidiaLlmGrader.test.mjs tests/gradingPhase3C.test.mjs",
     "db:push": "drizzle-kit push",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "test:import": "esbuild tests/approval.test.cts --bundle --platform=node --packages=external --alias:@vercel/blob=./tests/mockReferenceBlob.cjs --outfile=.import-test.cjs && node scripts/test-import.cjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -46,14 +47,19 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@next/eslint-plugin-next": "15.5.31",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.13.10",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
+    "@typescript-eslint/parser": "8.76.0",
     "autoprefixer": "^10.4.21",
     "drizzle-kit": "^0.31.11",
     "esbuild": "^0.25.12",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "5.2.0",
     "fflate": "^0.8.4",
+    "playwright-core": "1.66.1",
     "postcss": "8.5.35",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.8.2"
