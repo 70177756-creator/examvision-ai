@@ -15,11 +15,7 @@ export type PipelineStageId =
   | "final_results";
 
 export type PipelineStageStatus =
-  | "completed"
-  | "processing"
-  | "pending"
-  | "waiting_teacher"
-  | "failed";
+  "completed" | "processing" | "pending" | "waiting_teacher" | "failed";
 
 export type PipelineActionKind =
   | "upload_papers"
@@ -27,7 +23,6 @@ export type PipelineActionKind =
   | "approve_rubric"
   | "scan_papers"
   | "review_ocr"
-  | "retry_grading"
   | "resume_grading"
   | "approve_paper"
   | "open_results";
@@ -52,704 +47,396 @@ export interface PipelineStage {
   action?: PipelineStageAction;
 }
 
-export function formatShortTimestamp(iso?: string): string | undefined {
-  if (!iso) return undefined;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return undefined;
-  return d.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const labels: Record<PipelineStageId, string> = {
+  upload_papers: "Upload Papers",
+  extract_match: "Document Extraction",
+  verify_rubric: "Rubric Verification",
+  ai_grading: "AI Grading",
+  teacher_review: "Teacher Review",
+  final_results: "Final Results",
+};
+
+function stage(
+  id: PipelineStageId,
+  status: PipelineStageStatus = "pending",
+  statusText = "Pending",
+  action?: PipelineStageAction,
+): PipelineStage {
+  return { id, label: labels[id], status, statusText, action };
 }
 
-/**
- * Exam Creation & Preparation pipeline (ExamManagerView + ExamDraftView).
- * Strictly derived from persisted DraftView or saved Exam state.
- */
 export function buildExamPrepPipeline(input: {
   draft?: DraftView;
   exam?: Exam;
   step?: number;
-  busy?: boolean;
+  operation?: "upload" | "extract";
   message?: string;
   error?: string;
   dirty?: boolean;
+  queued?: number;
+  canScan?: boolean;
 }): PipelineStage[] {
-  const { draft, exam, step = 1, busy = false, message = "", error = "", dirty = false } = input;
+  const { draft, exam, step = 1, operation, error, queued = 0 } = input;
+  const pages = draft?.pages ?? [];
+  const paper = pages.some((p) => p.role === "paper");
+  const solution = pages.some((p) => p.role === "solution");
+  const ready = paper && solution;
+  const manual = !!exam?.questions.length && !exam.approval;
+  const approved = draft ? draft.lifecycle === "approved" : !!exam?.approval;
+  const version = draft?.rubricVersion ?? exam?.approval?.version ?? 1;
+  const pick = {
+    kind: "upload_papers" as const,
+    label: queued
+      ? "Replace selection"
+      : step === 3
+        ? "Choose solution"
+        : "Import PDF/Image",
+  };
 
-  // Draft import workflow takes precedence when active
-  if (draft) {
-    const pages = draft.pages ?? [];
-    const totalPages = pages.length;
-    const donePages = pages.filter((p) => p.state === "done").length;
-    const failedPages = pages.filter((p) => p.state === "failed");
-    const runningPages = pages.filter((p) => p.state === "running");
-    const isApproved = draft.lifecycle === "approved";
-    const approvedAt = formatShortTimestamp(
-      (draft as { approvedAt?: string; updatedAt?: string }).approvedAt ||
-        (draft as { updatedAt?: string }).updatedAt
+  let upload = stage(
+    "upload_papers",
+    "waiting_teacher",
+    queued
+      ? `${queued} selected · ${step === 1 ? "Enter details below" : "Save to continue"}`
+      : paper
+        ? "Add the official solution"
+        : "Select a question paper",
+    pick,
+  );
+  if (operation === "upload")
+    upload = stage(
+      "upload_papers",
+      "processing",
+      input.message || "Saving pages…",
     );
-    const approvedVersion = (draft as { approvedVersion?: number; version?: number })
-      .approvedVersion ?? (draft as { version?: number }).version;
+  else if (error && step <= 3)
+    upload = stage("upload_papers", "failed", "Check the form below", pick);
+  else if (manual || (ready && !queued) || approved)
+    upload = stage(
+      "upload_papers",
+      "completed",
+      manual
+        ? "Questions configured"
+        : exam?.approval
+          ? "Sources approved"
+          : `${pages.length} pages saved`,
+      exam ? pick : undefined,
+    );
+  else if (step > 3)
+    upload = stage(
+      "upload_papers",
+      "waiting_teacher",
+      "Check source documents",
+    );
 
-    const uploadStage: PipelineStage =
-      totalPages > 0
-        ? {
-            id: "upload_papers",
-            label: "Upload Papers",
-            status: "completed",
-            statusText: `${totalPages} page${totalPages === 1 ? "" : "s"} uploaded`,
-            completedAt: approvedAt,
-          }
-        : error && step <= 3
-        ? {
-            id: "upload_papers",
-            label: "Upload Papers",
-            status: "failed",
-            statusText: "Upload failed",
-            errorMessage: error,
-            action: { label: "Retry Upload", kind: "upload_papers" },
-          }
-        : busy && step <= 3
-        ? {
-            id: "upload_papers",
-            label: "Upload Papers",
-            status: "processing",
-            statusText: message || "Uploading document...",
-          }
-        : {
-            id: "upload_papers",
-            label: "Upload Papers",
-            status: "waiting_teacher",
-            statusText: "Awaiting question paper & solution",
-          };
-
-    let extractStage: PipelineStage;
-    if (totalPages === 0) {
-      extractStage = {
-        id: "extract_match",
-        label: "Extract & Match",
-        status: "pending",
-        statusText: "Pending",
+  let extraction = stage("extract_match");
+  if (manual)
+    extraction = stage(
+      "extract_match",
+      "completed",
+      "Questions supplied directly",
+    );
+  else if (exam?.approval)
+    extraction = stage("extract_match", "completed", "Questions verified");
+  else if (ready) {
+    const done = pages.filter((p) => p.state === "done").length;
+    const failures = pages.filter((p) => p.state === "failed");
+    const running = pages.some((p) => p.state === "running");
+    if (draft?.complete)
+      extraction = stage("extract_match", "completed", `${done} pages read`);
+    else if (approved)
+      extraction = stage("extract_match", "completed", "Completed manually");
+    else if (operation === "extract")
+      extraction = stage(
+        "extract_match",
+        "processing",
+        input.message || "Reading pages…",
+      );
+    else if (running)
+      extraction = stage(
+        "extract_match",
+        "waiting_teacher",
+        "Check saved progress before resuming",
+      );
+    else if (failures.length || (error && step === 4)) {
+      extraction = stage(
+        "extract_match",
+        "failed",
+        failures.length
+          ? `${failures.length} failed · Review sources`
+          : "Extraction interrupted",
+        step === 4 && failures.some((p) => p.attempts < 3)
+          ? { label: "Retry Extraction", kind: "retry_extract" }
+          : undefined,
+      );
+    } else
+      extraction = stage(
+        "extract_match",
+        "waiting_teacher",
+        step === 5 ? "Manual entry" : "Ready to extract",
+      );
+    if (extraction.status !== "completed")
+      extraction.progress = {
+        current: done,
+        total: pages.length,
+        unit: "pages",
       };
-    } else if (failedPages.length > 0) {
-      extractStage = {
-        id: "extract_match",
-        label: "Extract & Match",
-        status: "failed",
-        statusText: `${failedPages.length} page${failedPages.length === 1 ? "" : "s"} failed`,
-        errorMessage: error || "Page extraction failed. Retry the failed page.",
-        progress: { current: donePages, total: totalPages, unit: "pages" },
-        action: { label: "Retry Extraction", kind: "retry_extract" },
-      };
-    } else if (busy && (step === 4 || runningPages.length > 0 || !draft.complete)) {
-      extractStage = {
-        id: "extract_match",
-        label: "Extract & Match",
-        status: "processing",
-        statusText: message || `Extracting ${donePages} of ${totalPages} pages...`,
-        progress: { current: donePages, total: totalPages, unit: "pages" },
-      };
-    } else if (draft.complete) {
-      extractStage = {
-        id: "extract_match",
-        label: "Extract & Match",
-        status: "completed",
-        statusText: `${donePages}/${totalPages} pages matched`,
-        completedAt: approvedAt,
-      };
-    } else {
-      extractStage = {
-        id: "extract_match",
-        label: "Extract & Match",
-        status: "waiting_teacher",
-        statusText: `${donePages}/${totalPages} extracted · Ready to run`,
-        progress: { current: donePages, total: totalPages, unit: "pages" },
-      };
-    }
-
-    let rubricStage: PipelineStage;
-    if (!draft.complete) {
-      rubricStage = {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "pending",
-        statusText: "Pending",
-      };
-    } else if (isApproved && !dirty) {
-      rubricStage = {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "completed",
-        statusText: approvedVersion ? `Approved v${approvedVersion}` : "Rubric approved",
-        completedAt: approvedAt,
-      };
-    } else if (error && step === 5) {
-      rubricStage = {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "failed",
-        statusText: "Rubric validation error",
-        errorMessage: error,
-      };
-    } else {
-      rubricStage = {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "waiting_teacher",
-        statusText: dirty ? "Unsaved rubric edits" : "Awaiting teacher approval",
-        action: { label: "Approve Rubric", kind: "approve_rubric" },
-      };
-    }
-
-    return [
-      uploadStage,
-      extractStage,
-      rubricStage,
-      {
-        id: "ai_grading",
-        label: "AI Grading",
-        status: isApproved ? "waiting_teacher" : "pending",
-        statusText: isApproved ? "Ready to scan & grade" : "Pending",
-        action: isApproved ? { label: "Scan Papers", kind: "scan_papers" } : undefined,
-      },
-      {
-        id: "teacher_review",
-        label: "Teacher Review",
-        status: "pending",
-        statusText: "Pending",
-      },
-      {
-        id: "final_results",
-        label: "Final Results",
-        status: "pending",
-        statusText: "Pending",
-      },
-    ];
   }
 
-  // Manual exam management state (ExamManagerView)
-  const hasExam = Boolean(exam && exam.questions.length > 0);
-  const hasApproval = Boolean(exam?.approval);
+  let rubric = stage("verify_rubric");
+  if (approved)
+    rubric = stage("verify_rubric", "completed", `Approved v${version}`);
+  else if (step === 5 || draft?.complete || draft?.rubric)
+    rubric = stage(
+      "verify_rubric",
+      error && step === 5 ? "failed" : "waiting_teacher",
+      input.dirty ? "Unsaved edits" : "Review and approve below",
+      step !== 5
+        ? { kind: "approve_rubric", label: "Review rubric" }
+        : undefined,
+    );
+  else if (manual)
+    rubric = stage(
+      "verify_rubric",
+      "waiting_teacher",
+      "Check manual marking rules",
+    );
 
   return [
-    {
-      id: "upload_papers",
-      label: "Upload Papers",
-      status: hasExam ? "completed" : "waiting_teacher",
-      statusText: hasExam
-        ? `${exam!.questions.length} question${exam!.questions.length === 1 ? "" : "s"} configured`
-        : "Import or add exam questions",
-      completedAt: hasExam ? formatShortTimestamp(exam!.createdAt) : undefined,
-      action: hasExam ? undefined : { label: "Import PDF/Image", kind: "upload_papers" },
-    },
-    {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: hasExam ? "completed" : "pending",
-      statusText: hasExam ? "Questions & solutions linked" : "Pending",
-      completedAt: hasExam ? formatShortTimestamp(exam!.createdAt) : undefined,
-    },
-    {
-      id: "verify_rubric",
-      label: "Verify Rubric",
-      status: hasApproval ? "completed" : hasExam ? "waiting_teacher" : "pending",
-      statusText: hasApproval
-        ? `Approved v${exam!.approval!.version}`
-        : hasExam
-        ? "Draft rubric · Review criteria"
-        : "Pending",
-      completedAt: hasApproval ? formatShortTimestamp(exam!.createdAt) : undefined,
-    },
-    {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: hasApproval ? "waiting_teacher" : "pending",
-      statusText: hasApproval ? "Ready to scan student sheets" : "Pending",
-      action: hasApproval ? { label: "Scan Papers", kind: "scan_papers" } : undefined,
-    },
-    {
-      id: "teacher_review",
-      label: "Teacher Review",
-      status: "pending",
-      statusText: "Pending",
-    },
-    {
-      id: "final_results",
-      label: "Final Results",
-      status: "pending",
-      statusText: "Pending",
-    },
+    upload,
+    extraction,
+    rubric,
+    approved
+      ? stage(
+          "ai_grading",
+          "waiting_teacher",
+          "Ready for answers",
+          exam || (input.canScan && draft?.approvedExamId)
+            ? { kind: "scan_papers", label: "Scan Papers" }
+            : undefined,
+        )
+      : stage("ai_grading"),
+    stage("teacher_review"),
+    stage("final_results"),
   ];
 }
 
-/**
- * Scan & Grade workspace pipeline (LiveScannerView).
- * Strictly derived from persisted scannedPages, OCR statuses, and live grading runs.
- */
+function resultStages(
+  submission?: StudentSubmission,
+  reviewing = false,
+): PipelineStage[] {
+  if (!submission) return [stage("teacher_review"), stage("final_results")];
+  if (submission.reviewStatus !== "teacher_approved")
+    return [
+      stage("teacher_review", "waiting_teacher", "Awaiting final approval", {
+        kind: "approve_paper",
+        label: reviewing ? "Approve Final Score" : "Open Review",
+      }),
+      stage("final_results", "pending", "Pending approval"),
+    ];
+  return [
+    stage("teacher_review", "completed", "Approved by teacher"),
+    stage(
+      "final_results",
+      "completed",
+      `${submission.totalAwarded}/${submission.totalMax} (${Number(submission.percentage.toFixed(2))}%)`,
+      { kind: "open_results", label: "Open Reports" },
+    ),
+  ];
+}
+
+export function buildGradingRunPipeline({
+  progress,
+  busy,
+  error,
+}: {
+  progress?: GradingProgress;
+  busy: boolean;
+  error?: string;
+}): PipelineStage[] {
+  const items = progress?.items ?? [];
+  const scored = items.filter((i) => i.result).length;
+  const failed = items.some((i) => i.state === "failed");
+  const attention = items.some((i) => i.state === "review");
+  const done = progress?.isComplete ? progress.submission : undefined;
+  const resume = { kind: "resume_grading" as const, label: "Check saved run" };
+  let ai = stage("ai_grading");
+  if (done) ai = stage("ai_grading", "completed", `${scored} questions scored`);
+  else if (busy)
+    ai = stage(
+      "ai_grading",
+      "processing",
+      progress ? "Grading in progress" : "Preparing run…",
+    );
+  else if (error)
+    ai = stage(
+      "ai_grading",
+      "failed",
+      "Grading interrupted",
+      progress ? resume : undefined,
+    );
+  else if (items.some((i) => i.state === "running"))
+    ai = stage(
+      "ai_grading",
+      "waiting_teacher",
+      "Check dispatch status",
+      resume,
+    );
+  else if (failed || attention)
+    ai = stage(
+      "ai_grading",
+      failed ? "failed" : "waiting_teacher",
+      "Check affected questions below",
+    );
+  else if (progress)
+    ai = stage("ai_grading", "waiting_teacher", "Run paused", resume);
+  if (items.length)
+    ai.progress = { current: scored, total: items.length, unit: "questions" };
+
+  return [
+    progress
+      ? stage(
+          "upload_papers",
+          "completed",
+          progress.scannedPages.length
+            ? `${progress.scannedPages.length} pages saved`
+            : "Direct answers",
+        )
+      : stage("upload_papers"),
+    progress
+      ? stage("extract_match", "completed", "Answers submitted")
+      : stage("extract_match"),
+    progress
+      ? stage(
+          "verify_rubric",
+          "completed",
+          progress.approval
+            ? `Approved v${progress.approval.version}`
+            : "Saved marking rules",
+        )
+      : stage("verify_rubric"),
+    ai,
+    ...resultStages(done),
+  ];
+}
+
 export function buildScannerPipeline(input: {
   exam?: Exam;
   scannedPages: ScannedPageRecord[];
   pagesConfirmed: boolean;
   ocrBusy: boolean;
   uploadError?: string | null;
+  uploading?: boolean;
+  unresolved: number;
   gradingProgress?: GradingProgress;
   gradingBusy: boolean;
   gradingError?: string;
-  completedSubmission?: StudentSubmission | null;
 }): PipelineStage[] {
-  const {
-    exam,
-    scannedPages,
-    pagesConfirmed,
-    ocrBusy,
-    uploadError,
-    gradingProgress,
-    gradingBusy,
-    gradingError,
-    completedSubmission,
-  } = input;
-
-  const pageCount = scannedPages.length;
-  const hasDuplicates = scannedPages.some((p) => Boolean(p.duplicateWarning));
-  const ocrCompleteCount = scannedPages.filter((p) => p.ocrStatus === "complete").length;
-  const ocrFailedCount = scannedPages.filter((p) => p.ocrStatus === "failed").length;
-  const ocrProcessingCount = scannedPages.filter((p) => p.ocrStatus === "processing").length;
-  const ocrUncertainCount = scannedPages.filter(
-    (p) => p.needsHumanReview || p.ocrStatus === "stale"
-  ).length;
-  const lastCapturedAt = pageCount
-    ? formatShortTimestamp(scannedPages[pageCount - 1].capturedAt)
-    : undefined;
-
-  // 1. Upload Papers
-  const uploadStage: PipelineStage = uploadError
-    ? {
-        id: "upload_papers",
-        label: "Upload Papers",
-        status: "failed",
-        statusText: "Capture or upload failed",
-        errorMessage: uploadError,
-        action: { label: "Retry Capture", kind: "upload_papers" },
-      }
-    : pageCount > 0 && pagesConfirmed
-    ? {
-        id: "upload_papers",
-        label: "Upload Papers",
-        status: "completed",
-        statusText: `${pageCount} page${pageCount === 1 ? "" : "s"} confirmed`,
-        completedAt: lastCapturedAt,
-      }
-    : pageCount > 0
-    ? {
-        id: "upload_papers",
-        label: "Upload Papers",
-        status: "waiting_teacher",
-        statusText: hasDuplicates
-          ? `${pageCount} pages · Duplicate warning`
-          : `${pageCount} page${pageCount === 1 ? "" : "s"} captured · Confirm order`,
-        progress: { current: pageCount, total: pageCount, unit: "pages" },
-      }
-    : {
-        id: "upload_papers",
-        label: "Upload Papers",
-        status: "waiting_teacher",
-        statusText: "Capture or upload student pages",
-      };
-
-  // 2. Extract & Match
-  let extractStage: PipelineStage;
-  if (pageCount === 0) {
-    extractStage = {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "pending",
-      statusText: "Pending",
-    };
-  } else if (ocrBusy || ocrProcessingCount > 0) {
-    extractStage = {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "processing",
-      statusText: "Extracting handwritten answers...",
-      progress: { current: ocrCompleteCount, total: pageCount, unit: "pages" },
-    };
-  } else if (ocrFailedCount > 0) {
-    extractStage = {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "failed",
-      statusText: `${ocrFailedCount} page OCR failed`,
-      errorMessage: "OCR failed on one or more pages. Retry OCR or enter answers manually.",
-      progress: { current: ocrCompleteCount, total: pageCount, unit: "pages" },
-      action: { label: "Review OCR", kind: "review_ocr" },
-    };
-  } else if (ocrCompleteCount === pageCount && pageCount > 0) {
-    extractStage = ocrUncertainCount > 0
-      ? {
-          id: "extract_match",
-          label: "Extract & Match",
-          status: "waiting_teacher",
-          statusText: `${ocrUncertainCount} page${ocrUncertainCount === 1 ? "" : "s"} flagged for check`,
-          progress: { current: ocrCompleteCount, total: pageCount, unit: "pages" },
-          action: { label: "Verify Mapped Answers", kind: "review_ocr" },
-        }
-      : {
-          id: "extract_match",
-          label: "Extract & Match",
-          status: "completed",
-          statusText: `${ocrCompleteCount}/${pageCount} pages extracted`,
-          completedAt: lastCapturedAt,
-        };
-  } else {
-    extractStage = {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "waiting_teacher",
-      statusText: "Awaiting teacher OCR consent or manual entry",
-      progress: { current: ocrCompleteCount, total: pageCount, unit: "pages" },
-    };
-  }
-
-  // 3. Verify Rubric
-  const rubricStage: PipelineStage = exam?.approval
-    ? {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "completed",
-        statusText: `Approved v${exam.approval.version}`,
-        completedAt: formatShortTimestamp(exam.createdAt),
-      }
+  const { exam, scannedPages: pages, gradingProgress: progress } = input;
+  if (progress)
+    return buildGradingRunPipeline({
+      progress,
+      busy: input.gradingBusy,
+      error: input.gradingError,
+    });
+  const count = pages.length;
+  const read = pages.filter((p) => p.ocrStatus === "complete").length;
+  const failed = pages.some((p) => p.ocrStatus === "failed");
+  const review = { kind: "review_ocr" as const, label: "Review answers" };
+  const upload = input.uploading
+    ? stage("upload_papers", "processing", "Saving student pages…")
+    : input.uploadError
+      ? stage("upload_papers", "failed", input.uploadError)
+      : count && input.pagesConfirmed
+        ? stage("upload_papers", "completed", `${count} pages confirmed`)
+        : stage(
+            "upload_papers",
+            "waiting_teacher",
+            count ? "Confirm page order" : "Capture pages or enter answers",
+          );
+  let extract = stage("extract_match");
+  if (input.ocrBusy)
+    extract = stage("extract_match", "processing", "Reading page…");
+  else if (failed)
+    extract = stage(
+      "extract_match",
+      "failed",
+      "Check OCR or enter manually",
+      review,
+    );
+  else if (input.unresolved)
+    extract = stage(
+      "extract_match",
+      "waiting_teacher",
+      "Confirm answer mappings",
+      review,
+    );
+  else if (count && read === count)
+    extract = stage("extract_match", "completed", "Pages read");
+  else if (count)
+    extract = stage(
+      "extract_match",
+      "waiting_teacher",
+      "Choose OCR or manual entry",
+      review,
+    );
+  if (count) extract.progress = { current: read, total: count, unit: "pages" };
+  const rubric = exam?.approval
+    ? stage("verify_rubric", "completed", `Approved v${exam.approval.version}`)
     : exam
-    ? {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "waiting_teacher",
-        statusText: "Unapproved draft rubric",
-        action: { label: "Approve Rubric", kind: "approve_rubric" },
-      }
-    : {
-        id: "verify_rubric",
-        label: "Verify Rubric",
-        status: "pending",
-        statusText: "Select an exam",
-      };
-
-  // 4. AI Grading
-  const totalItems = gradingProgress?.items.length ?? 0;
-  const scoredItems = gradingProgress?.items.filter((i) => Boolean(i.result)).length ?? 0;
-  const failedItems = gradingProgress?.items.filter((i) => i.state === "failed").length ?? 0;
-  const reviewItems = gradingProgress?.items.filter((i) => i.state === "review").length ?? 0;
-
-  let aiStage: PipelineStage;
-  if (completedSubmission) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "completed",
-      statusText: `${completedSubmission.questionResults.length} questions evaluated`,
-      completedAt: formatShortTimestamp(completedSubmission.submittedAt),
-    };
-  } else if (gradingError) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "failed",
-      statusText: "Grading paused",
-      errorMessage: gradingError,
-      progress: totalItems > 0 ? { current: scoredItems, total: totalItems, unit: "Qs" } : undefined,
-      action: { label: "Resume Grading", kind: "resume_grading" },
-    };
-  } else if (failedItems > 0) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "failed",
-      statusText: `${failedItems} question${failedItems === 1 ? "" : "s"} failed`,
-      errorMessage: "One or more questions could not be graded. Retry or assign teacher marks.",
-      progress: { current: scoredItems, total: totalItems, unit: "Qs" },
-      action: { label: "Retry Grading", kind: "retry_grading" },
-    };
-  } else if (gradingBusy || (gradingProgress && !gradingProgress.isComplete && reviewItems === 0)) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "processing",
-      statusText:
-        totalItems > 0
-          ? `Grading ${scoredItems} of ${totalItems} questions...`
-          : "Evaluating with NVIDIA LLM...",
-      progress: totalItems > 0 ? { current: scoredItems, total: totalItems, unit: "Qs" } : undefined,
-    };
-  } else if (reviewItems > 0) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "waiting_teacher",
-      statusText: `${scoredItems}/${totalItems} scored · ${reviewItems} need teacher mark`,
-      progress: { current: scoredItems, total: totalItems, unit: "Qs" },
-    };
-  } else {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "pending",
-      statusText: "Pending",
-    };
-  }
-
-  // 5. Teacher Review & 6. Final Results
-  const isApproved = completedSubmission?.reviewStatus === "teacher_approved";
-  const teacherReviewStage: PipelineStage = completedSubmission
-    ? isApproved
-      ? {
-          id: "teacher_review",
-          label: "Teacher Review",
-          status: "completed",
-          statusText: "Teacher approved",
-          completedAt: formatShortTimestamp(completedSubmission.submittedAt),
-        }
-      : {
-          id: "teacher_review",
-          label: "Teacher Review",
-          status: "waiting_teacher",
-          statusText: completedSubmission.needsHumanReview
-            ? "Flagged items awaiting review"
-            : "Awaiting final teacher approval",
-          action: { label: "Open Review", kind: "approve_paper" },
-        }
-    : {
-        id: "teacher_review",
-        label: "Teacher Review",
-        status: "pending",
-        statusText: "Pending",
-      };
-
-  const finalResultsStage: PipelineStage = isApproved
-    ? {
-        id: "final_results",
-        label: "Final Results",
-        status: "completed",
-        statusText: `${completedSubmission!.totalAwarded}/${completedSubmission!.totalMax} finalized`,
-        completedAt: formatShortTimestamp(completedSubmission!.submittedAt),
-        action: { label: "View Reports", kind: "open_results" },
-      }
-    : {
-        id: "final_results",
-        label: "Final Results",
-        status: "pending",
-        statusText: "Pending",
-      };
-
+      ? stage("verify_rubric", "waiting_teacher", "Check manual exam", {
+          kind: "approve_rubric",
+          label: "Open exams",
+        })
+      : stage("verify_rubric", "pending", "Select an exam");
   return [
-    uploadStage,
-    extractStage,
-    rubricStage,
-    aiStage,
-    teacherReviewStage,
-    finalResultsStage,
+    upload,
+    extract,
+    rubric,
+    buildGradingRunPipeline({
+      busy: input.gradingBusy,
+      error: input.gradingError,
+    })[3],
+    ...resultStages(),
   ];
 }
 
-/**
- * Per-paper active GradingProgress panel pipeline (GradingProgress.tsx).
- */
-export function buildGradingRunPipeline(input: {
-  progress?: GradingProgress;
-  busy: boolean;
-  error?: string;
-}): PipelineStage[] {
-  const { progress, busy, error } = input;
-  const total = progress?.items.length ?? 0;
-  const scored = progress?.items.filter((i) => Boolean(i.result)).length ?? 0;
-  const failed = progress?.items.filter((i) => i.state === "failed").length ?? 0;
-  const needsTeacher = progress?.items.filter((i) => i.state === "review").length ?? 0;
-  const isComplete = Boolean(progress?.isComplete && progress?.submission);
-
-  let aiStage: PipelineStage;
-  if (isComplete) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "completed",
-      statusText: `${scored}/${total} questions scored`,
-      completedAt: formatShortTimestamp(progress?.submission?.submittedAt),
-    };
-  } else if (error) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "failed",
-      statusText: "Grading interrupted",
-      errorMessage: error,
-      progress: total > 0 ? { current: scored, total, unit: "Qs" } : undefined,
-      action: { label: "Resume Grading", kind: "resume_grading" },
-    };
-  } else if (failed > 0) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "failed",
-      statusText: `${failed} question${failed === 1 ? "" : "s"} failed`,
-      errorMessage: "Provider timeout or validation failure. Retry or enter teacher marks below.",
-      progress: { current: scored, total, unit: "Qs" },
-      action: { label: "Retry", kind: "retry_grading" },
-    };
-  } else if (needsTeacher > 0 && !busy) {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "waiting_teacher",
-      statusText: `${needsTeacher} question${needsTeacher === 1 ? "" : "s"} need teacher mark`,
-      progress: { current: scored, total, unit: "Qs" },
-    };
-  } else {
-    aiStage = {
-      id: "ai_grading",
-      label: "AI Grading",
-      status: "processing",
-      statusText: total > 0 ? `Scoring ${scored} of ${total} questions...` : "Preparing grading run...",
-      progress: total > 0 ? { current: scored, total, unit: "Qs" } : undefined,
-    };
-  }
-
-  return [
-    {
-      id: "upload_papers",
-      label: "Upload Papers",
-      status: "completed",
-      statusText: progress?.scannedPages.length
-        ? `${progress.scannedPages.length} page${progress.scannedPages.length === 1 ? "" : "s"} saved`
-        : "Submission saved",
-    },
-    {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "completed",
-      statusText: "Answers mapped",
-    },
-    {
-      id: "verify_rubric",
-      label: "Verify Rubric",
-      status: "completed",
-      statusText: "Approved rubric locked",
-    },
-    aiStage,
-    {
-      id: "teacher_review",
-      label: "Teacher Review",
-      status: isComplete ? "waiting_teacher" : "pending",
-      statusText: isComplete ? "Ready for teacher sign-off" : "Pending",
-    },
-    {
-      id: "final_results",
-      label: "Final Results",
-      status: "pending",
-      statusText: "Pending",
-    },
-  ];
-}
-
-/**
- * Review workflow pipeline (ReviewQueueView.tsx).
- * Strictly derived from persisted StudentSubmission + Exam + active regrade state.
- */
-export function buildReviewPipeline(input: {
+export function buildReviewPipeline({
+  submission,
+  exam,
+  regradingBusy,
+  regradingError,
+}: {
   submission: StudentSubmission;
   exam?: Exam;
   regradingBusy?: boolean;
   regradingError?: string;
 }): PipelineStage[] {
-  const { submission, exam, regradingBusy = false, regradingError = "" } = input;
-  const submittedAt = formatShortTimestamp(submission.submittedAt);
-  const isApproved = submission.reviewStatus === "teacher_approved";
-  const flaggedCount = submission.questionResults.filter((q) => q.needsHumanReview).length;
-
-  const aiStage: PipelineStage = regradingError
-    ? {
-        id: "ai_grading",
-        label: "AI Grading",
-        status: "failed",
-        statusText: "Regrading failed",
-        errorMessage: regradingError,
-        action: { label: "Retry", kind: "retry_grading" },
-      }
-    : regradingBusy
-    ? {
-        id: "ai_grading",
-        label: "AI Grading",
-        status: "processing",
-        statusText: "Re-evaluating edited answer...",
-      }
-    : {
-        id: "ai_grading",
-        label: "AI Grading",
-        status: "completed",
-        statusText: `${submission.questionResults.length} questions graded`,
-        completedAt: submittedAt,
-      };
-
-  const reviewStage: PipelineStage = isApproved
-    ? {
-        id: "teacher_review",
-        label: "Teacher Review",
-        status: "completed",
-        statusText: "Approved by teacher",
-        completedAt: submittedAt,
-      }
-    : {
-        id: "teacher_review",
-        label: "Teacher Review",
-        status: "waiting_teacher",
-        statusText:
-          flaggedCount > 0
-            ? `${flaggedCount} question${flaggedCount === 1 ? "" : "s"} flagged`
-            : "Awaiting final approval",
-        action: { label: "Approve Final Score", kind: "approve_paper" },
-      };
-
-  const finalStage: PipelineStage = isApproved
-    ? {
-        id: "final_results",
-        label: "Final Results",
-        status: "completed",
-        statusText: `${submission.totalAwarded}/${submission.totalMax} (${submission.percentage}%)`,
-        completedAt: submittedAt,
-        action: { label: "Open Reports", kind: "open_results" },
-      }
-    : {
-        id: "final_results",
-        label: "Final Results",
-        status: "pending",
-        statusText: "Pending approval",
-      };
-
   return [
-    {
-      id: "upload_papers",
-      label: "Upload Papers",
-      status: "completed",
-      statusText: submission.scannedPages.length
-        ? `${submission.scannedPages.length} page${submission.scannedPages.length === 1 ? "" : "s"}`
-        : "Paper recorded",
-      completedAt: submittedAt,
-    },
-    {
-      id: "extract_match",
-      label: "Extract & Match",
-      status: "completed",
-      statusText: "Answers mapped",
-      completedAt: submittedAt,
-    },
-    {
-      id: "verify_rubric",
-      label: "Verify Rubric",
-      status: "completed",
-      statusText: exam?.approval ? `Approved v${exam.approval.version}` : "Rubric applied",
-      completedAt: formatShortTimestamp(exam?.createdAt),
-    },
-    aiStage,
-    reviewStage,
-    finalStage,
+    stage(
+      "upload_papers",
+      "completed",
+      submission.scannedPages.length
+        ? `${submission.scannedPages.length} pages`
+        : "Direct answers",
+    ),
+    stage("extract_match", "completed", "Answers recorded"),
+    stage(
+      "verify_rubric",
+      "completed",
+      exam?.approval
+        ? `Approved v${exam.approval.version}`
+        : "Saved marking rules",
+    ),
+    regradingBusy
+      ? stage("ai_grading", "processing", "Regrading answer…")
+      : regradingError
+        ? stage("ai_grading", "failed", "Regrading interrupted")
+        : stage(
+            "ai_grading",
+            "completed",
+            `${submission.questionResults.length} questions graded`,
+          ),
+    ...resultStages(submission, true),
   ];
 }

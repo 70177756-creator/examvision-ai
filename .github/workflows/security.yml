@@ -39,6 +39,10 @@ jobs:
       - run: npm run test:answer-mapping
       - run: npm run test:vision-mapping
       - run: npm run build
+      - run: npm run lint
+      - run: npm run test:import
+        env:
+          EXAMVISION_TEST_CHROME: /usr/bin/google-chrome
       - run: node scripts/check-release-traces.mjs
       - run: git diff --check
       - run: npm audit --audit-level=high

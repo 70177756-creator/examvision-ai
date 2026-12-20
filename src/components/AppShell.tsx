@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   CheckCircle2,
@@ -134,6 +134,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     currentUser,
     appConfig,
     loading,
+    stateError,
+    refreshState,
     logout,
     toastMessage,
   } = useExamVision();
@@ -160,10 +162,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const isAdmin = currentUser?.role === "admin";
-  const showAdminLink = useMemo(
-    () => isAdmin || activeSection === "owner-admin",
-    [isAdmin, activeSection]
-  );
+  const showAdminLink = isAdmin;
+
+  if (stateError && !currentUser) {
+    return (
+      <main className="grid min-h-screen place-content-center gap-4 p-6 text-center">
+        <p role="alert">The workspace could not be loaded. Check your connection.</p>
+        <button type="button" className="font-semibold underline" onClick={() => void refreshState()}>Retry loading workspace</button>
+      </main>
+    );
+  }
 
   if (loading) {
     return (
@@ -398,6 +406,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
+        {stateError && <div role="alert" className="bg-amber-100 p-3 text-amber-950">
+          Saved changes may not be visible.{" "}
+          <button type="button" className="underline" onClick={() => void refreshState()}>Retry loading workspace</button>
+        </div>}
         {/* Optional Admin Announcement Banner */}
         {appConfig.announcementBanner?.trim() && (
           <div className="bg-indigo-50 border-b border-indigo-100 px-4 sm:px-6 lg:px-8 py-2.5 flex items-center gap-2.5 text-xs font-medium text-indigo-900">

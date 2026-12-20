@@ -80,6 +80,7 @@ export type SourcePage = {
   page: number;
   filePage: number;
   fileId?: string;
+  contentHash?: string;
   mime?: string;
   typed?: string;
   state: "pending" | "running" | "failed" | "done";

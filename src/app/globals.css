@@ -110,56 +110,44 @@ body {
   }
 }
 
-@keyframes evParticleMoveX {
-  0% {
-    transform: translateX(-4px);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateX(28px);
-    opacity: 0;
-  }
-}
-
-@keyframes evParticleMoveY {
-  0% {
-    transform: translateY(-4px);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(20px);
-    opacity: 0;
-  }
-}
-
 .ev-pipeline-active {
   animation: evPipelineGlow 2.2s var(--ease) infinite;
 }
 
-.ev-particle-x {
-  animation: evParticleMoveX 1.5s linear infinite;
-}
 
-.ev-particle-x-delay {
-  animation: evParticleMoveX 1.5s linear 0.75s infinite;
+section:has(> .ev-stages) { container-type: inline-size; }
+.ev-stages {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0,1fr);
 }
-
-.ev-particle-y {
-  animation: evParticleMoveY 1.5s linear infinite;
+.ev-stages li[aria-current] > div { box-shadow: inset 0 0 0 1px currentColor; }
+.ev-stages li + li::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  width: 1rem;
+  height: 4px;
+  color: #94a3b8;
+  background: radial-gradient(circle, currentColor 1.4px, transparent 1.6px) 0 0 / 8px 4px;
 }
-
+@container (width < 29rem) {
+  .ev-stages li + li::before { top: -10px; right: auto; left: 18px; transform: rotate(90deg); }
+}
+@container (29rem <= width < 44rem) {
+  .ev-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ev-stages li:nth-child(odd)::before { display: none; }
+}
+@container (width >= 44rem) {
+  .ev-stages { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ev-stages li:nth-child(4)::before { display: none; }
+}
+@keyframes stage-flow { to { background-position: 8px 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ev-stages li[data-status="processing"]::before,
+  .ev-stages li[data-status="processing"] + li::before { color: #2563eb; animation: stage-flow .8s linear infinite; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -169,10 +157,7 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .vintra-ping-dot::after,
-  .ev-particle-x,
-  .ev-particle-x-delay,
-  .ev-particle-y {
+  .vintra-ping-dot::after {
     display: none !important;
   }
   .ev-pipeline-active {
