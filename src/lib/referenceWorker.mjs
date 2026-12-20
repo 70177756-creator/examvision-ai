@@ -6,10 +6,9 @@ import { validatePdf } from "./pdfValidation.mjs";
 async function processPdf() {
   const { bytes, page, pages, decoded, side } = workerData;
   const count = await validatePdf(Buffer.from(bytes), pages, decoded, side);
-  if (!page) return { count };
-  const { getDocument, OPS, AnnotationMode } = await import(
-    "pdfjs-dist/legacy/build/pdf.mjs"
-  );
+
+  const { getDocument, OPS, AnnotationMode } =
+    await import("pdfjs-dist/legacy/build/pdf.mjs");
   const { createCanvas } = await import("@napi-rs/canvas");
   const pdf = await getDocument({
     data: bytes,
@@ -26,50 +25,69 @@ async function processPdf() {
       join(process.cwd(), "node_modules", "pdfjs-dist", "standard_fonts") + "/",
   }).promise;
   if (pdf.numPages !== count) throw Error("invalid");
-  const p = await pdf.getPage(page);
-  const ops = await p.getOperatorList({
-    annotationMode: AnnotationMode.DISABLE,
-  });
-  const visual = new Set(
-    Object.entries(OPS)
-      .filter(([name]) =>
-        /image|constructPath|paintForm|shading|setTextRenderingMode/i.test(
-          name,
-        ),
-      )
-      .map(([, value]) => value),
-  );
-  const text = (await p.getTextContent()).items
-    .map((i) => i.str + (i.hasEOL ? "\n" : " "))
-    .join("")
-    .trim();
-  if (
-    !workerData.forceImage && text.length >= 20 &&
-    text.length <= 12000 &&
-    !/[\u0000-\u0008\ufffd]/.test(text) &&
-    /[\p{L}\p{N}]/u.test(text) &&
-    !ops.fnArray.some((code) => visual.has(code))
-  )
-    return { count, text };
-  const unit = p.getViewport({ scale: 1 });
-  const viewport = p.getViewport({
-    scale: Math.min(2, 1800 / Math.max(unit.width, unit.height)),
-  });
-  const w = Math.ceil(viewport.width),
-    h = Math.ceil(viewport.height);
-  if (!(w > 0 && h > 0 && w <= side && h <= side && w * h * 4 <= decoded))
-    throw Error("limit");
-  const canvas = createCanvas(w, h);
-  await p.render({
-    canvas,
-    canvasContext: canvas.getContext("2d"),
-    viewport,
-    annotationMode: AnnotationMode.DISABLE,
-  }).promise;
-  return { count, image: canvas.toBuffer("image/jpeg", 88) };
+  try {
+    if (page) return await processPage(page);
+    // Prepare every page before the original or any page metadata can be saved.
+    for (let i = 1; i <= count; i++) await processPage(i);
+    return { count };
+  } finally {
+    await pdf.destroy?.();
+  }
+  async function processPage(index) {
+    const p = await pdf.getPage(index);
+    const ops = await p.getOperatorList({
+      annotationMode: AnnotationMode.DISABLE,
+    });
+    const visual = new Set(
+      Object.entries(OPS)
+        .filter(([name]) =>
+          /image|constructPath|paintForm|shading|setTextRenderingMode/i.test(
+            name,
+          ),
+        )
+        .map(([, value]) => value),
+    );
+    const text = (await p.getTextContent()).items
+      .map((i) => i.str + (i.hasEOL ? "\n" : " "))
+      .join("")
+      .trim();
+    if (
+      !workerData.forceImage &&
+      text.length >= 20 &&
+      text.length <= 12000 &&
+      !/[\u0000-\u0008\ufffd]/.test(text) &&
+      /[\p{L}\p{N}]/u.test(text) &&
+      !ops.fnArray.some((code) => visual.has(code))
+    )
+      return { count, text };
+    const unit = p.getViewport({ scale: 1 });
+    const viewport = p.getViewport({
+      scale: Math.min(2, 1800 / Math.max(unit.width, unit.height)),
+    });
+    const w = Math.ceil(viewport.width),
+      h = Math.ceil(viewport.height);
+    if (!(w > 0 && h > 0 && w <= side && h <= side && w * h * 4 <= decoded))
+      throw Error("limit");
+    const canvas = createCanvas(w, h);
+    await p.render({
+      canvas,
+      canvasContext: canvas.getContext("2d"),
+      viewport,
+      annotationMode: AnnotationMode.DISABLE,
+    }).promise;
+    return { count, image: canvas.toBuffer("image/jpeg", 88) };
+  }
 }
 try {
   parentPort.postMessage(await processPdf());
 } catch (error) {
-  parentPort.postMessage({ error: error.message === "limit" ? 413 : 400 });
+  const kind = ["pages", "attachment", "limit", "filter"].includes(
+    error.message,
+  )
+    ? error.message
+    : "pdf";
+  parentPort.postMessage({
+    error: ["pages", "limit"].includes(kind) ? 413 : 400,
+    kind,
+  });
 }

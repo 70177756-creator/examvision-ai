@@ -5,10 +5,44 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDbConnection } from "@/db";
 
 import { secret } from "./secrets";
+const draftErrors = {
+  fields: "Check examination details and form fields.",
+  format: "Select a valid PDF, JPEG, PNG or WebP image.",
+  bytes: "File exceeds the upload limit. Choose a smaller file.",
+  pages: "Page limit exceeded. Check the maximum pages per document, including saved pages.",
+  limit: "This page exceeds the safe image dimensions or decoded size.",
+  pdf: "Could not read every PDF page. Check for encryption, active content or damage.",
+  filter: "This PDF uses unsupported stream compression.",
+  attachment: "This PDF includes an unsupported attachment.",
+  storage: "Private storage unavailable. Check saved pages before retrying.",
+  locked: "Source pages are locked during extraction and after review begins.",
+  upload: "The file request was incomplete. Reselect the file and retry.",
+  conflict: "Draft changed. Reload saved progress before retrying.",
+  timeout: "Page processing timed out. Retry the document.",
+  unavailable: "Document service unavailable. Check saved progress before retrying.",
+  auth: "Sign in again to access your draft.",
+  forbidden: "The request is not allowed.",
+  missing: "This draft or document is unavailable.",
+  rate: "Processing limit reached. Wait before retrying.",
+} as const;
+type DraftError = keyof typeof draftErrors;
+
+function errorResponse(req: NextRequest, status: number, error: unknown) {
+  if (req.nextUrl.pathname === "/api/drafts") {
+    const defaults: Record<number,DraftError> = {
+      400:"fields",401:"auth",403:"forbidden",404:"missing",408:"timeout",409:"conflict",413:"bytes",429:"rate"
+    };
+    const code = (error instanceof RequestError && error.code) || defaults[status] || "unavailable";
+    console.warn("Draft request failed", {status,code});
+    return {code, error:draftErrors[code]};
+  }
+  return {error:status===503?"Service unavailable":status===429?"Too many requests":"Request rejected"};
+}
+
 export class RequestError extends Error {
   status: number;
   retry?: number;
-  constructor(status = 400, retry?: number) {
+  constructor(status = 400, retry?: number, readonly code?: DraftError) {
     super("Request rejected");
     this.status = status;
     this.retry = retry;
@@ -78,7 +112,7 @@ export function guarded<T extends unknown[]>(handler: (req: NextRequest, ...args
     } catch (err) {
       const status = err instanceof RequestError ? err.status : err instanceof SyntaxError ? 400 : 503;
       if (status === 503) console.error("ExamVision service unavailable");
-      return NextResponse.json({ error: status === 503 ? "Service unavailable" : status === 429 ? "Too many requests" : "Request rejected" },
+      return NextResponse.json(errorResponse(req,status,err),
         { status, headers: { "Cache-Control": "no-store", ...(err instanceof RequestError && err.retry ? { "Retry-After": String(err.retry) } : {}) } });
     }
   };

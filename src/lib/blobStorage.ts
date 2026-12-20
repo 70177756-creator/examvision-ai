@@ -1,4 +1,4 @@
-import { get, put } from "@vercel/blob";
+import { get, put, del } from "@vercel/blob";
 import { sql } from "drizzle-orm";
 import { getDbConnection } from "@/db";
 import { RequestError } from "./security";
@@ -76,4 +76,16 @@ export async function storeReference(bytes:Buffer,mime:string,upload=put) {
   if(!new URL(blob.url).hostname.endsWith(".private.blob.vercel-storage.com") || blob.pathname!==pathFor(id))
     throw new Error("Unexpected store");
   return id;
+}
+
+/** Only server-generated IDs from a successful detach or a rejected write. */
+export async function discardReference(id: string) {
+  if (!validId.test(id)) throw new RequestError();
+  const { db } = await getDbConnection();
+  const linked = await db!.execute(sql`select 1 from exam_drafts d
+    where d.data->'pages' @> jsonb_build_array(jsonb_build_object('fileId', ${id}::text))
+    union all select 1 from private_documents where id = ${id} limit 1`);
+  if (linked.rows.length) return;
+  const { access, ...credentials } = privateOptions();
+  await del(pathFor(id), credentials);
 }

@@ -24,6 +24,7 @@ Object.assign(process.env, {
   GRADING_VERIFICATION_MODE: "off",
   GRADING_MAX_REPAIR_ATTEMPTS: "0",
   RATE_GRADE: "100",
+  RATE_UPLOAD: "300",
 });
 let token, a, b, db;
 require("next/headers").cookies = async () => ({
@@ -304,14 +305,12 @@ if (live) {
   });
   test("image-only scanned PDF and compressed active content", async () => {
     const doc = await PDFDocument.create();
-    doc
-      .addPage()
-      .drawImage(await doc.embedPng(await image()), {
-        x: 12,
-        y: 12,
-        width: 500,
-        height: 100,
-      });
+    doc.addPage().drawImage(await doc.embedPng(await image()), {
+      x: 12,
+      y: 12,
+      width: 500,
+      height: 100,
+    });
     const rendered = await referencePdf(Buffer.from(await doc.save()), 1);
     assert.equal((await sharp(rendered.image).metadata()).format, "jpeg");
     doc.addJavaScript("test", "/* inert */");
@@ -381,6 +380,283 @@ if (live) {
   const file = (id) =>
     files.GET(new NextRequest(base + "/api/files/" + id), {
       params: Promise.resolve({ id }),
+    });
+  const blobFiles = require("@vercel/blob").__files;
+  function createFile(
+    bytes,
+    type = "application/pdf",
+    id = crypto.randomUUID(),
+  ) {
+    const body = form({ examDraftId: id, revision: 0 }, bytes, type);
+    body.set("details", JSON.stringify(details));
+    return body;
+  }
+
+  test("atomic paper create, identical replay, persisted metadata and independent multi-page solution", async () => {
+    token = a;
+    const id = crypto.randomUUID(),
+      data = await pdf(2),
+      before = blobFiles.size;
+    const d = await ok(createFile(data, "application/pdf", id));
+    assert.equal(d.examDraftId, id);
+    assert.deepEqual(
+      d.pages.map((p) => p.page),
+      [1, 2],
+    );
+    assert.equal(d.pages[0].fileBytes, data.length);
+    assert.equal(d.pages[0].fileName, "synthetic");
+    const fid = d.pages[0].fileId;
+    assert.equal(d.pages[1].fileId, fid);
+    assert.equal(
+      (await ok(createFile(data, "application/pdf", id))).pages[0].fileId,
+      fid,
+    );
+    assert.equal(blobFiles.size, before + 1);
+    const saved = await ok(
+      form(d, await pdf(3), "application/pdf", "solution"),
+    );
+    const reload = await ok(undefined, id);
+    assert.deepEqual(reload.pages, saved.pages);
+    assert.deepEqual(reload.pages.slice(0, 2), d.pages);
+    assert.notEqual(reload.pages[2].fileId, fid);
+    assert.deepEqual(
+      reload.pages.slice(2).map((p) => p.filePage),
+      [1, 2, 3],
+    );
+    assert.deepEqual(Buffer.from(await (await file(fid)).arrayBuffer()), data);
+    assert.equal(blobFiles.size, before + 2);
+  });
+
+  test("JPEG, PNG, WebP, replacement, detach, cross-teacher isolation and same file reselection", async () => {
+    token = a;
+    const png = await image(),
+      original = await ok(createFile(png, "image/png"));
+    const withSol = await ok(
+      form(
+        original,
+        await sharp(png).webp().toBuffer(),
+        "image/webp",
+        "solution",
+      ),
+    );
+    const [paper, solPage] = withSol.pages;
+    const replace = () => {
+      const f = form(withSol, jpeg, "image/jpeg");
+      f.set("replaceId", paper.fileId);
+      return f;
+    };
+    const jpeg = await sharp(png).jpeg().toBuffer();
+    const remove = (d, id) => ({ ...ref(d), action: "remove", fileId: id });
+    try {
+      token = b;
+      assert.equal((await request(replace())).status, 404);
+      assert.equal((await request(remove(withSol, paper.fileId))).status, 404);
+      assert.equal((await file(solPage.fileId)).status, 404);
+    } finally {
+      token = a;
+    }
+    const different = await create();
+    assert.equal((await request(remove(different, paper.fileId))).status, 404);
+    const swapped = await ok(replace());
+    assert.equal(swapped.pages[0].mime, "image/jpeg");
+    assert.equal((await file(paper.fileId)).status, 404);
+    assert.equal(blobFiles.has("documents/" + paper.fileId), false);
+    assert.deepEqual(swapped.pages[1], solPage);
+    assert.equal((await request(remove(withSol, solPage.fileId))).status, 409);
+    const removed = await ok(remove(swapped, swapped.pages[0].fileId));
+    assert.deepEqual(removed.pages, [solPage]);
+    assert.equal(blobFiles.has("documents/" + swapped.pages[0].fileId), false);
+    assert.equal((await file(solPage.fileId)).status, 200);
+    const again = await ok(form(removed, png, "image/png"));
+    assert.notEqual(again.pages[0].fileId, paper.fileId);
+    assert.deepEqual(again.pages[1], solPage);
+  });
+
+  test("rejected file or second page rolls back draft creation and replacement before storage", async () => {
+    token = a;
+    const doc = await PDFDocument.create();
+    doc.addPage().drawText("This is a valid first page");
+    const page = doc.addPage();
+    const { PDFName } = require("pdf-lib");
+    const broken = doc.context.stream(Buffer.from("not a deflated stream"), {
+      Filter: "FlateDecode",
+    });
+    page.node.set(PDFName.of("Contents"), doc.context.register(broken));
+    const damaged = Buffer.from(await doc.save());
+    const before = blobFiles.size;
+    for (const [bytes, type, expected, code] of [
+      [damaged, "application/pdf", 400, "pdf"],
+      [await pdf(7), "application/pdf", 413, "pages"],
+      [Buffer.alloc(3000001), "application/pdf", 413, "bytes"],
+      [Buffer.from("text"), "text/plain", 400, "format"],
+    ]) {
+      const id = crypto.randomUUID();
+      const r = await request(createFile(bytes, type, id));
+      assert.equal(r.status, expected);
+      assert.equal((await r.json()).code, code);
+      assert.equal((await request(undefined, id)).status, 404);
+      assert.equal(blobFiles.size, before);
+    }
+    const good = await ok(createFile(await image(), "image/png"));
+    const replacement = form(good, damaged, "application/pdf");
+    replacement.set("replaceId", good.pages[0].fileId);
+    assert.equal((await request(replacement)).status, 400);
+    assert.deepEqual((await ok(undefined, good.examDraftId)).pages, good.pages);
+    assert.equal(blobFiles.size, before + 1);
+  });
+
+  test("ReportLab-style ASCII85 + Flate streams, single-filter arrays and bounded C2PA metadata", async () => {
+    const { PDFName: N, PDFString: S } = require("pdf-lib");
+    const { deflateSync } = require("node:zlib");
+    const doc = await PDFDocument.create(),
+      ctx = doc.context;
+    const source = deflateSync(Buffer.from("0 0 30 30 re S\n"));
+    let encoded = "";
+    for (let i = 0; i < source.length; i += 4) {
+      let value = 0;
+      for (let j = 0; j < 4; j++) value = value * 256 + (source[i + j] ?? 0);
+      let block = "";
+      for (let j = 0; j < 5; j++) {
+        block = String.fromCharCode(33 + (value % 85)) + block;
+        value = Math.floor(value / 85);
+      }
+      encoded += block.slice(0, Math.min(5, source.length - i + 1));
+    }
+    for (const [data, Filter] of [
+      [Buffer.from(encoded + "~>"), ["ASCII85Decode", "FlateDecode"]],
+      [source, ["FlateDecode"]],
+    ]) {
+      const page = doc.addPage([220, 220]);
+      page.node.set(
+        N.of("Contents"),
+        ctx.register(ctx.stream(data, { Filter })),
+      );
+    }
+    const bytes = Buffer.alloc(64);
+    bytes.writeUInt32BE(bytes.length);
+    bytes.write("jumb", 4);
+    bytes.write("jumdc2pa", 12);
+    const manifest = ctx.stream(bytes, {
+      Type: "EmbeddedFile",
+      Subtype: "application/c2pa",
+    });
+    const name = S.of("provenance");
+    const spec = ctx.register(
+      ctx.obj({
+        Type: "Filespec",
+        F: name,
+        AFRelationship: "C2PA_Manifest",
+        EF: { F: ctx.register(manifest) },
+      }),
+    );
+    doc.catalog.set(N.of("AF"), ctx.obj([spec]));
+    doc.catalog.set(
+      N.of("Names"),
+      ctx.obj({ EmbeddedFiles: { Names: [name, spec] } }),
+    );
+    assert.equal(
+      (
+        await referencePdf(
+          Buffer.from(await doc.save({ useObjectStreams: false })),
+        )
+      ).count,
+      2,
+    );
+    manifest.dict.set(N.of("Subtype"), N.of("application/octet-stream"));
+    await assert.rejects(
+      referencePdf(Buffer.from(await doc.save({ useObjectStreams: false }))),
+      { status: 400, code: "attachment" },
+    );
+  });
+
+  test("simultaneous paper creation yields one draft and one retained private file", async () => {
+    token = a;
+    const id = crypto.randomUUID(),
+      bytes = await image(),
+      before = blobFiles.size;
+    const result = await Promise.all(
+      [1, 2].map(() => ok(createFile(bytes, "image/png", id))),
+    );
+    assert.equal(result[0].pages[0].fileId, result[1].pages[0].fileId);
+    assert.equal((await ok(undefined, id)).pages.length, 1);
+    assert.equal(blobFiles.size, before + 1);
+  });
+
+  test("failed private upload leaves no draft, failed removal is detached and retryable", async () => {
+    token = a;
+    const bytes = await image(),
+      id = crypto.randomUUID(),
+      before = blobFiles.size;
+    const storage = require("@vercel/blob");
+    storage.__fail.put = true;
+    try {
+      const res = await request(createFile(bytes, "image/png", id));
+      assert.equal(res.status, 503);
+      assert.equal((await res.json()).code, "storage");
+      assert.equal((await request(undefined, id)).status, 404);
+    } finally {
+      storage.__fail.put = false;
+    }
+    const d = await ok(createFile(bytes, "image/png", id));
+    const fid = d.pages[0].fileId;
+    storage.__fail.del = true;
+    let result;
+    try {
+      result = await ok({ ...ref(d), action: "remove", fileId: fid });
+      assert.equal(result.pages.length, 0);
+      assert.deepEqual(result.pendingRemoval, [fid]);
+      assert.equal((await file(fid)).status, 404);
+    } finally {
+      storage.__fail.del = false;
+    }
+    const cleaned = await ok({ ...ref(result), action: "cleanup" });
+    assert.equal(cleaned.pendingRemoval, undefined);
+    assert.equal(blobFiles.size, before);
+  });
+
+  test("ordinary file attachments stay blocked", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage();
+    await doc.attach(Buffer.from("inert"), "data.txt", {
+      mimeType: "text/plain",
+    });
+    await assert.rejects(referencePdf(Buffer.from(await doc.save())), {
+      status: 400,
+    });
+  });
+  if (process.env.EXAMVISION_SAMPLE_DIR)
+    test("supplied synthetic ReportLab sources validate and render all four pages", async () => {
+      token = a;
+      let draft = await create();
+      for (const [name, count, role] of [
+        ["Question_Paper", 1, "paper"],
+        ["Official_Solution_Rubric", 2, "solution"],
+        ["Sample_Student_Answers", 1, null],
+      ]) {
+        const bytes = require("node:fs").readFileSync(
+          require("node:path").join(
+            process.env.EXAMVISION_SAMPLE_DIR,
+            "ExamVision_" + name + ".pdf",
+          ),
+        );
+        if (role) {
+          draft = await ok(form(draft, bytes, "application/pdf", role));
+          assert.equal(
+            draft.pages.filter((p) => p.role === role).length,
+            count,
+          );
+        } else assert.equal((await referencePdf(bytes)).count, count);
+        for (let i = 1; i <= count; i++) {
+          const source = await referencePdf(bytes, i);
+          assert.ok(source.text?.length > 0);
+          const rendered = await referencePdf(bytes, i, true);
+          assert.equal((await sharp(rendered.image).metadata()).format, "jpeg");
+        }
+      }
+      assert.deepEqual(
+        (await ok(undefined, draft.examDraftId)).pages,
+        draft.pages,
+      );
     });
   test("authentication, CSRF, strict identifiers, invalid format, oversize and malformed PDF", async () => {
     token = null;
