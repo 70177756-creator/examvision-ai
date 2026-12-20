@@ -113,17 +113,17 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
     });
     const click = (name) =>
       page.getByRole("button", { name, exact: true }).click();
-    const pick = async (locator, files) => {
+    const pick = async (locator, files, multiple = true) => {
       const [chooser] = await Promise.all([
         page.waitForEvent("filechooser"),
         locator.click(),
       ]);
-      assert.equal(chooser.isMultiple(), true);
+      assert.equal(chooser.isMultiple(), multiple);
       assert.equal(await chooser.element().getAttribute("capture"), null);
       await chooser.setFiles(files);
     };
-    const pickButton = (name, files) =>
-      pick(page.getByRole("button", { name, exact: true }), files);
+    const pickButton = (name, files, multiple = true) =>
+      pick(page.getByRole("button", { name, exact: true }), files, multiple);
     const layout = async () => {
       assert.deepEqual(await page.locator(".ev-stages h4").allTextContents(), [
         "Upload Papers",
@@ -155,6 +155,13 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
       mimeType: "application/pdf",
       buffer: Buffer.from(await doc.save()),
     };
+    if (process.env.EXAMVISION_SAMPLE_DIR)
+      pdf.buffer = require("node:fs").readFileSync(
+        require("node:path").join(
+          process.env.EXAMVISION_SAMPLE_DIR,
+          "ExamVision_Question_Paper.pdf",
+        ),
+      );
     const png = {
       name: "solution.png",
       mimeType: "image/png",
@@ -229,15 +236,8 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
       totalMarks: "2",
     }))
       await page.locator('[name="' + name + '"]').fill(value);
-    await click("Create private draft");
-    await page.getByLabel("Question paper", { exact: true }).waitFor();
-    await layout();
-    assert.equal(
-      await page.locator(".ev-stages li").first().getAttribute("data-status"),
-      "waiting_teacher",
-    );
     simulateFailure = true;
-    await click("Save and continue");
+    await click("Create private draft");
     await page
       .getByText(/Document service unavailable/)
       .first()
@@ -246,33 +246,90 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
       .getByText(/paper.pdf/)
       .first()
       .waitFor();
-    await click("Save and continue");
+    await click("Retry creating private draft");
+    const persisted = () =>
+      page
+        .getByText(/1 page saved privately/)
+        .first()
+        .waitFor({ timeout: 30000 });
+    await persisted();
+    await layout();
+    assert.equal(saved.pages.length, 1);
+    assert.equal(saved.pages[0].fileName, "paper.pdf");
+    assert.equal(saved.pages[0].fileBytes, pdf.buffer.length);
+    const firstId = saved.pages[0].fileId;
+    assert.equal(
+      await page.locator(".ev-stages li").first().getAttribute("data-status"),
+      "waiting_teacher",
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await persisted();
+    assert.equal(saved.pages[0].fileId, firstId);
+    assert.equal(posted.length, 1);
+    await page.getByText("paper.pdf", { exact: true }).waitFor();
+    const changed = { ...png, name: "replacement.png" };
+    await pickButton("Replace question paper", [changed], false);
+    await click("Save replacement");
+    await page.getByText("replacement.png", { exact: true }).waitFor();
+    assert.notEqual(saved.pages[0].fileId, firstId);
+    page.once("dialog", (dialog) => dialog.accept());
+    await click("Remove");
+    await page
+      .getByText(/No document saved yet/)
+      .first()
+      .waitFor();
+    assert.equal(saved.pages.length, 0);
+    await pick(page.getByLabel("Question paper", { exact: true }), [pdf]);
+    await click("Save question paper");
+    await persisted();
+    const paperId = saved.pages[0].fileId;
+    await click("Continue to official solution");
     await page.getByLabel("Official solution", { exact: true }).waitFor();
     assert.equal(
       await page.locator(".ev-stages li").first().getAttribute("data-status"),
       "waiting_teacher",
     );
     await pick(page.getByLabel("Official solution", { exact: true }), [png]);
-    await click("Save and continue");
-    await page.getByText("Start extraction", { exact: true }).waitFor();
-    assert.deepEqual(posted, [
-      ["paper", "paper.pdf"],
-      ["solution", "solution.png"],
-    ]);
+    await click("Save official solution");
+    await page.getByText("solution.png", { exact: true }).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("solution.png", { exact: true }).waitFor();
+    assert.equal(saved.pages[0].fileId, paperId);
+    assert.notEqual(saved.pages[1].fileId, paperId);
     assert.deepEqual(
       saved.pages.map((p) => p.role),
       ["paper", "solution"],
     );
-    const id = saved.examDraftId;
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await click("Import documents");
-    await page.getByLabel("Resume a saved draft").selectOption(id);
+    assert.deepEqual(posted, [
+      ["paper", "paper.pdf"],
+      ["paper", "replacement.png"],
+      ["paper", "paper.pdf"],
+      ["solution", "solution.png"],
+    ]);
+    await click("Continue to extraction");
+    await page.getByText("Start extraction", { exact: true }).waitFor();
     await click("Start extraction");
+    if (width === 390) {
+      await page
+        .getByRole("button", { name: "Retry page", exact: true })
+        .waitFor({ timeout: 40000 });
+      assert.deepEqual(
+        saved.pages.map((p) => p.state),
+        ["failed", "pending"],
+      );
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await click("Retry page");
+    }
     await page
       .getByLabel(/Question text/)
       .first()
       .waitFor({ timeout: 40000 });
     assert.equal(saved.complete, true);
+    assert.deepEqual(
+      saved.pages.map((p) => p.attempts),
+      [width === 390 ? 2 : 1, 1],
+    );
+    assert.equal(posted.length, 4);
     assert.equal(saved.questions.length, 1);
     assert.equal(saved.questions[0].officialAnswer, "4");
     await layout();

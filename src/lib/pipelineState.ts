@@ -88,9 +88,11 @@ export function buildExamPrepPipeline(input: {
     kind: "upload_papers" as const,
     label: queued
       ? "Replace selection"
-      : step === 3
-        ? "Choose solution"
-        : "Import PDF/Image",
+      : step === 2 && paper
+        ? "Add paper pages"
+        : step === 3
+          ? "Choose solution"
+          : "Import PDF/Image",
   };
 
   let upload = stage(
@@ -99,7 +101,9 @@ export function buildExamPrepPipeline(input: {
     queued
       ? `${queued} selected · ${step === 1 ? "Enter details below" : "Save to continue"}`
       : paper
-        ? "Add the official solution"
+        ? step === 2
+          ? "Paper saved · Continue below"
+          : "Add the official solution"
         : "Select a question paper",
     pick,
   );

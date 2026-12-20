@@ -49,17 +49,19 @@ export function ReferencePicker({
   disabled,
   select,
   hidden,
+  single,
 }: {
   inputRef?: Ref<HTMLInputElement>;
   label: string;
   disabled?: boolean;
   hidden?: boolean;
+  single?: boolean;
   select: (files: File[]) => void;
 }) {
   return (
     <input
       type="file"
-      multiple
+      multiple={!single}
       ref={inputRef}
       hidden={hidden}
       aria-label={label}

@@ -645,9 +645,21 @@ if (process.env.EXAMVISION_UI_ORIGIN) {
         assert.equal(url,"https://integrate.api.nvidia.com/v1/chat/completions");
         return Response.json({choices:[{message:{content:JSON.stringify(reply)}}]});
       };
+      let failFirst=width===390;
+      let paperFixture=q;
+      if(process.env.EXAMVISION_SAMPLE_DIR){
+        // Anchor the mocked evidence to this synthetic input. An unmatched
+        // quote correctly prevents automatic matching in the application.
+        const bytes = require("node:fs").readFileSync(require("node:path").join(process.env.EXAMVISION_SAMPLE_DIR,"ExamVision_Question_Paper.pdf"));
+        const text=(await require("../src/lib/referencePdf").referencePdf(bytes,1)).text;
+        const evidence=text.match(/[a-zA-Z]{4,}/)?.[0];
+        assert.ok(evidence);
+        paperFixture={...q,evidence};
+      }
       await require("./importBrowser.cts")({
         request, width, responseFor(role) {
-          reply = output(role === "paper" ? q : sol);
+          reply = failFirst ? {invalid:true} : output(role === "paper" ? paperFixture : sol);
+          failFirst=false;
         }
       });
     });

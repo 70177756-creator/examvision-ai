@@ -47,6 +47,7 @@ export function ExamManagerView() {
   const importPicker = React.useRef<HTMLInputElement>(null);
   const {
     exams,
+    currentUser,
     refreshState,
     saveExam,
     deleteExam,
@@ -55,6 +56,10 @@ export function ExamManagerView() {
     notify,
   } = useExamVision();
 
+  const resumeKey="examvision-import-v1-"+currentUser?.id;
+  React.useEffect(()=>{
+    try{ if(currentUser && sessionStorage.getItem(resumeKey)) setImportFiles(v=>v??[]); }catch{}
+  },[resumeKey,currentUser]);
   const [selectedId, setSelectedId] = useState<string>(exams[0]?.id || "new");
   const existingExam = exams.find((e) => e.id === selectedId);
 
@@ -232,11 +237,12 @@ export function ExamManagerView() {
     }
   };
 
-  if (importFiles) return <ExamDraftView initialFiles={importFiles} onApproved={refreshState} onScan={async id=>{
+  if (importFiles) return <ExamDraftView resumeKey={resumeKey} initialFiles={importFiles} onApproved={refreshState} onScan={async id=>{
+    try{sessionStorage.removeItem(resumeKey)}catch{}
     await refreshState();
     setSelectedScannerExamId(id);
     setActiveSection("live-scanner");
-  }} onClose={() => { setImportFiles(null); void refreshState(); }} />;
+  }} onClose={() => { try{sessionStorage.removeItem(resumeKey)}catch{} setImportFiles(null); void refreshState(); }} />;
 
   return (
     <div className="flex flex-col gap-6">

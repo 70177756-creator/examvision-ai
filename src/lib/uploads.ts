@@ -2,7 +2,7 @@ import sharp from "sharp";
 import { validatePdf } from "./pdfValidation.mjs";
 import { positive, RequestError } from "./security";
 
-export const pagesLimit = () => positive("UPLOAD_PAGES", 6, 12);
+export const pagesLimit = () => positive("UPLOAD_PAGES", 6, 6);
 const decodedLimit = () => positive("UPLOAD_DECODED_BYTES", 64000000, 80000000);
 function dimensions(width: number, height: number) {
   const side = positive("UPLOAD_DIMENSION", 6000, 8000);
@@ -26,7 +26,7 @@ export async function validateUpload(bytes: Buffer, mime: string, allowPdf = fal
       try {
         return await validatePdf(bytes,pagesLimit(),decodedLimit(),positive("UPLOAD_DIMENSION",6000,8000));
       } catch (error) {
-        throw new RequestError(error instanceof Error && error.message === "limit" ? 413 : 400);
+        throw new RequestError(error instanceof Error && ["limit","pages"].includes(error.message) ? 413 : 400);
       }
     }
     if (!["image/png","image/jpeg","image/webp"].includes(mime)) throw new RequestError();

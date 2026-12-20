@@ -40,18 +40,13 @@ async function api(body?: object, id = "") {
       : { cache: "no-store" },
   );
   if (!res.ok) {
-    const messages: Record<number, string> = {
-      400: "Check your fields or export the file as a standard PDF, PNG, JPEG or WebP.",
-      503: "Document service unavailable. Reopen this draft to check what was saved before retrying.",
-      401: "Sign in again to resume this draft.",
-      408: "Document processing timed out. Check saved pages or retry with a smaller file.",
-      409: "Draft changed. Reopen it to load the saved version.",
-      413: "Limit exceeded. Reduce file size, dimensions, pages or edit length.",
-      429: "Processing limit reached. Wait and resume this draft.",
-    };
+    const detail = await res.json().catch(() => null);
     throw Error(
-      messages[res.status] ||
-        "Request failed. Reopen the draft to check saved progress before retrying.",
+      detail?.code && typeof detail.error === "string"
+        ? detail.error
+        : res.status === 413
+          ? "Upload too large. Check the file limit."
+          : "Document service unavailable. Check saved progress before retrying.",
     );
   }
   return res.json();
@@ -59,11 +54,13 @@ async function api(body?: object, id = "") {
 
 export function ExamDraftView({
   initialFiles,
+  resumeKey,
   onClose,
   onApproved,
   onScan,
 }: {
   initialFiles?: File[];
+  resumeKey?: string;
   onClose: () => void;
   onApproved?: () => Promise<void>;
   onScan?: (id: string) => Promise<void>;
@@ -95,14 +92,59 @@ export function ExamDraftView({
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [dirty, setDirty] = useState(false);
+  const [resume] = useState(() => {
+    if (!resumeKey || initialFiles?.length) return;
+    try {
+      return JSON.parse(sessionStorage.getItem(resumeKey) ?? "null") as {
+        id: string;
+        step: number;
+      } | null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    if (resumeKey && draft && step > 1) {
+      try {
+        sessionStorage.setItem(
+          resumeKey,
+          JSON.stringify({ id: draft.examDraftId, step }),
+        );
+      } catch {}
+    }
+  }, [resumeKey, draft, step]);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     setListError("");
     api()
-      .then((r) => {
+      .then(async (r) => {
         if (!active) return;
         setList(r.drafts);
+        if (
+          resume &&
+          r.drafts.some((d: { id: string }) => d.id === resume.id)
+        ) {
+          const saved: DraftView = await api(undefined, resume.id);
+          if (!active) return;
+          setDraft(saved);
+          const paper = saved.pages.some((p) => p.role === "paper");
+          const both = paper && saved.pages.some((p) => p.role === "solution");
+          setStep(
+            saved.lifecycle === "approved" || saved.rubric
+              ? 5
+              : !paper
+                ? 2
+                : resume.step === 2
+                  ? 2
+                  : !both || resume.step === 3
+                    ? 3
+                    : resume.step === 5
+                      ? 5
+                      : 4,
+          );
+        }
         const nextLimits = r.limits ?? defaultLimits;
         setLimits(nextLimits);
         if (pendingFiles.current?.length) {
@@ -124,7 +166,7 @@ export function ExamDraftView({
     return () => {
       active = false;
     };
-  }, [loadAttempt]);
+  }, [loadAttempt, resume]);
   useEffect(() => {
     if (!busy && !dirty && !files.length && !typed.trim()) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -144,7 +186,14 @@ export function ExamDraftView({
       await task();
     } catch (e) {
       setMessage("");
-      setError(e instanceof Error ? e.message : "Reopen this draft to resume.");
+      if (files.length || typed.trim()) setRetry(true);
+      setError(
+        e instanceof TypeError
+          ? "Connection interrupted. Check saved progress before retrying."
+          : e instanceof Error
+            ? e.message
+            : "Reopen this draft to resume.",
+      );
     } finally {
       locked.current = false;
       setOperation(undefined);
@@ -160,7 +209,106 @@ export function ExamDraftView({
   const done = pages.filter((p) => p.state === "done").length;
   const role = step === 3 ? "solution" : "paper";
   const count = pages.filter((p) => p.role === role).length;
+  const [replaceId, setReplaceId] = useState<string>();
+  const replacePicker = useRef<HTMLInputElement>(null);
+  const requestId = useRef("");
+  const [retry, setRetry] = useState(false);
+  const canChange =
+    !!draft &&
+    !draft.rubric &&
+    !draft.edits.length &&
+    !pages.some((p) => p.state === "running") &&
+    draft.lifecycle !== "approved" &&
+    draft.lifecycle !== "archived";
+  const sources = pages.filter((p) => p.role === role && p.filePage === 1);
+  const otherCount = pages.filter((p) => p.role !== role).length;
+  const mayContinue = !!count && !files.length && !selectionError && !busy;
+  function chooseReplacement(selected: File[]) {
+    if (!replaceId) return;
+    try {
+      if (selected.length !== 1) throw Error("Select one replacement file.");
+      const kept = pages.filter(
+        (p) => p.role === role && p.fileId !== replaceId,
+      ).length;
+      setFiles(checkedFiles(selected, limits, kept));
+      setSelectionError("");
+      setError("");
+    } catch (e) {
+      setSelectionError((e as Error).message);
+    }
+  }
+  async function persist(details?: object) {
+    if (!files.length && !(step === 3 && typed.trim()))
+      throw Error("Choose a document before saving.");
+    setOperation("upload");
+    const uploading = files;
+    let d = draft;
+    if (!requestId.current) requestId.current = crypto.randomUUID();
+    if (!d && resumeKey) {
+      // A refresh after commit but before the HTTP response can recover the
+      // draft by its request ID. Only IDs from the owner's list are resumed.
+      try {
+        sessionStorage.setItem(
+          resumeKey,
+          JSON.stringify({ id: requestId.current, step: 2 }),
+        );
+      } catch {}
+    }
+    if (
+      step === 3 &&
+      typed.trim() &&
+      count + uploading.length + 1 > limits.pages &&
+      !replaceId
+    )
+      throw Error(
+        "Include the typed solution when counting the allowed pages.",
+      );
+    for (const [i, file] of uploading.entries()) {
+      setMessage(
+        (retry ? "Retrying" : "Uploading") +
+          " and processing file " +
+          (i + 1) +
+          " of " +
+          uploading.length +
+          "…",
+      );
+      const body = new FormData();
+      body.set("id", d?.examDraftId ?? requestId.current);
+      body.set("role", role);
+      body.set("revision", String(d?.revision ?? 0));
+      body.set("file", file);
+      if (!d && details) body.set("details", JSON.stringify(details));
+      if (replaceId) body.set("replaceId", replaceId);
+      const next: DraftView = await save(body);
+      if (!next.pages.some((p) => p.role === role && p.fileId))
+        throw Error("No pages were saved. Check the document and retry.");
+      d = next;
+      setFiles(uploading.slice(i + 1));
+      setReplaceId(undefined);
+      if (step === 1) setStep(2);
+    }
+    if (d && step === 3 && typed.trim()) {
+      d = await save({ ...ref(d), action: "typed", text: typed });
+      setTyped("");
+    }
+    setMessage(
+      role === "paper"
+        ? "Question paper saved privately."
+        : "Official solution saved privately.",
+    );
+    setRetry(false);
+  }
+  const limitsText = (
+    <p className="text-xs text-slate-600">
+      PDF, JPEG, PNG or WebP · up to {limits.bytes / 1_000_000} MB per file and{" "}
+      {limits.pages} pages per document. Select in reading order. Remove
+      personal details before uploading.
+    </p>
+  );
+
   function selectFiles(selected: File[]) {
+    setReplaceId(undefined);
+    setRetry(false);
     setError("");
     try {
       const validated = checkedFiles(selected, limits, count);
@@ -178,7 +326,14 @@ export function ExamDraftView({
     <div className="grid min-w-0 gap-2" aria-live="polite">
       {selectionError && (
         <p role="alert" className="text-red-700">
-          {selectionError}
+          {selectionError}{" "}
+          <button
+            type="button"
+            className="underline"
+            onClick={() => setSelectionError("")}
+          >
+            Dismiss
+          </button>
         </p>
       )}
       {files.map((file, index) => (
@@ -197,6 +352,9 @@ export function ExamDraftView({
             onClick={() => {
               pendingFiles.current = files.filter((_, i) => i !== index);
               setFiles(pendingFiles.current);
+              setReplaceId(undefined);
+              setRetry(false);
+              setError("");
               setSelectionError("");
             }}
           >
@@ -209,24 +367,33 @@ export function ExamDraftView({
   async function processPages(d: DraftView, retryId?: string) {
     setOperation("extract");
     setStep(4);
-    if (retryId)
+    if (retryId) {
+      setMessage("Retrying extraction…");
       d = await save({
         ...ref(d),
         action: "extract",
         pageId: retryId,
         retry: true,
       });
-    else if (d.pages.some((p) => p.state === "running")) {
+    } else if (d.pages.some((p) => p.state === "running")) {
       const p = d.pages.find((p) => p.state === "running")!;
       d = await save({ ...ref(d), action: "extract", pageId: p.id });
     }
-    while (!d.complete) {
+    // Pause the batch on provider failure. Retrying consumes another request.
+    while (
+      !d.complete &&
+      !d.pages.some((p) => p.state === "failed" && p.attempts < 3)
+    ) {
       const next = d.pages.find((p) => p.state === "pending");
       if (!next || d.pages.some((p) => p.state === "running")) break;
       setMessage("Reading " + next.role + " page " + next.page);
       const current = d.revision;
       d = await save({ ...ref(d), action: "extract", pageId: next.id });
-      if (current === d.revision) break;
+      if (
+        current === d.revision ||
+        d.pages.some((p) => p.id === next.id && p.state === "failed")
+      )
+        break;
     }
     setMessage("");
     if (d.complete) setStep(5);
@@ -250,12 +417,16 @@ export function ExamDraftView({
         </button>
       </header>
       {step === 1 && (
-        <ReferencePicker
-          hidden
-          inputRef={picker}
-          label="Choose question paper"
-          select={selectFiles}
-        />
+        <label className={panel}>
+          Question paper
+          {limitsText}
+          <ReferencePicker
+            inputRef={picker}
+            disabled={busy || loading}
+            label="Question paper"
+            select={selectFiles}
+          />
+        </label>
       )}
       <GradingPipeline
         title="Exam Preparation Pipeline"
@@ -263,7 +434,7 @@ export function ExamDraftView({
           draft?.details.title ??
           "Select a question paper, then enter examination details"
         }
-        disabled={busy}
+        disabled={busy || loading || (step > 1 && step < 4 && !canChange)}
         stages={buildExamPrepPipeline({
           draft,
           step,
@@ -329,13 +500,13 @@ export function ExamDraftView({
           {draft.lifecycle?.replaceAll("_", " ")}
         </p>
       )}
-      {step === 1 && (
+      {step === 1 && !loading && (
         <>
           {selection}
           {files.length > 0 && (
             <p>
-              Question paper selected. Enter the details below, then save the
-              paper in your private draft.
+              Question paper selected. Enter the details below, then create the
+              private draft to save the paper.
             </p>
           )}
           {list.length > 0 && !files.length && (
@@ -354,10 +525,10 @@ export function ExamDraftView({
                       setStep(
                         d.complete || d.rubric
                           ? 5
-                          : d.pages.some((p) => p.role === "solution")
-                            ? 4
-                            : d.pages.some((p) => p.role === "paper")
-                              ? 3
+                          : !d.pages.some((p) => p.role === "paper")
+                            ? 2
+                            : d.pages.some((p) => p.role === "solution")
+                              ? 4
                               : 2,
                       );
                     });
@@ -378,16 +549,12 @@ export function ExamDraftView({
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
-              void run(async () => {
-                await save({
-                  action: "create",
-                  details: {
-                    ...Object.fromEntries(data),
-                    totalMarks: Number(data.get("totalMarks")) || null,
-                  },
-                });
-                setStep(2);
-              });
+              void run(() =>
+                persist({
+                  ...Object.fromEntries(data),
+                  totalMarks: Number(data.get("totalMarks")) || null,
+                }),
+              );
             }}
           >
             {Object.entries({
@@ -421,52 +588,202 @@ export function ExamDraftView({
             </label>
             <button
               className={button}
-              disabled={busy || loading || !!listError}
+              disabled={busy || loading || !!listError || !files.length}
             >
-              Create private draft
+              {busy
+                ? "Processing question paper…"
+                : retry
+                  ? "Retry creating private draft"
+                  : "Create private draft"}
             </button>
           </form>
         </>
       )}
       {draft && (step === 2 || step === 3) && (
-        <section key={role} className={panel}>
-          <h3 className="font-bold text-lg">
-            {steps[step - 1]} &middot; {count} pages saved
-          </h3>
-          <p>
-            Upload in reading order. PDF, JPG, PNG or WebP up to{" "}
-            {limits.bytes / 1_000_000} MB per file and {limits.pages} pages per
-            document. Choosing again replaces the pending selection. Remove
-            personal details first. Page images go to NVIDIA during extraction.
-          </p>
-          <ReferencePicker
-            inputRef={picker}
-            disabled={busy}
-            label={steps[step - 1]}
-            select={selectFiles}
-          />
-          {selection}
-          {step === 3 && (
-            <label>
-              Or type an official solution with question numbers
-              <textarea
-                className={field}
-                rows={6}
-                maxLength={12000}
-                dir="auto"
+        <section key={role} className={panel} aria-busy={busy}>
+          <h3 className="text-lg font-bold">{steps[step - 1]}</h3>
+          <div role="status" className="font-medium">
+            {count ? (
+              <>
+                {count} {count === 1 ? "page" : "pages"} saved privately
+              </>
+            ) : (
+              "No document saved yet."
+            )}
+            {otherCount > 0 && (
+              <>
+                {" "}
+                · {otherCount} {role === "paper" ? "solution" : "paper"}{" "}
+                {otherCount === 1 ? "page" : "pages"} saved
+              </>
+            )}
+          </div>
+          {sources.map((source) => {
+            const group = pages.filter((p) =>
+              source.fileId ? p.fileId === source.fileId : p.id === source.id,
+            );
+            const failed = group.find((p) => p.state === "failed");
+            const status = failed
+              ? "Extraction failed"
+              : group.every((p) => p.state === "done")
+                ? "Extracted"
+                : group.some((p) => p.state === "running")
+                  ? "Processing"
+                  : "Ready for extraction";
+            return (
+              <article
+                key={source.id}
+                className="grid min-w-0 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-4"
+              >
+                <strong className="[overflow-wrap:anywhere]">
+                  {source.fileName ??
+                    (source.typed ? "Typed solution" : "Saved document")}
+                </strong>
+                <p>
+                  {source.fileBytes
+                    ? Math.ceil(source.fileBytes / 1000) + " KB · "
+                    : null}
+                  {group.length} {group.length === 1 ? "page" : "pages"} ·{" "}
+                  {status}
+                </p>
+                <div className="flex flex-wrap items-center gap-4">
+                  {source.fileId && (
+                    <a
+                      className="underline"
+                      href={"/api/files/" + source.fileId}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Download original
+                    </a>
+                  )}
+                  {canChange && source.fileId && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy || !!files.length}
+                        className="font-semibold text-light-primary"
+                        onClick={() => {
+                          setReplaceId(source.fileId);
+                          replacePicker.current?.click();
+                        }}
+                      >
+                        Replace{" "}
+                        {role === "paper"
+                          ? "question paper"
+                          : "official solution"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !!files.length}
+                        className="font-semibold text-red-700"
+                        onClick={() => {
+                          if (
+                            !confirm(
+                              "Remove this document and its pages from this draft?",
+                            )
+                          )
+                            return;
+                          void run(async () => {
+                            await save({
+                              ...ref(draft),
+                              action: "remove",
+                              fileId: source.fileId,
+                            });
+                            setReplaceId(undefined);
+                            setSelectionError("");
+                            setMessage("Document removed from draft.");
+                          });
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </>
+                  )}
+                  {failed && failed.attempts < 3 && otherCount > 0 && (
+                    <button
+                      className="underline"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() => processPages(draft, failed.id))
+                      }
+                    >
+                      Retry extraction
+                    </button>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+          {canChange && (
+            <>
+              <ReferencePicker
+                hidden
+                inputRef={replacePicker}
+                single
+                label="Replacement file"
                 disabled={busy}
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
+                select={chooseReplacement}
               />
-            </label>
+              {limitsText}
+              <label className="grid min-w-0 gap-2 font-semibold">
+                {count ? "Add pages" : steps[step - 1]}
+                <ReferencePicker
+                  inputRef={picker}
+                  disabled={busy}
+                  label={steps[step - 1]}
+                  select={selectFiles}
+                />
+              </label>
+              {replaceId && !!files.length && (
+                <p>
+                  Saving will replace the selected document. Its saved pages
+                  will remain available until then.
+                </p>
+              )}
+              {selection}
+              {step === 3 && !pages.some((p) => p.attempts) && (
+                <label>
+                  Or type an official solution with question numbers
+                  <textarea
+                    className={field}
+                    rows={5}
+                    maxLength={12000}
+                    dir="auto"
+                    disabled={busy}
+                    value={typed}
+                    onChange={(e) => setTyped(e.target.value)}
+                  />
+                </label>
+              )}
+              {(!!files.length || (step === 3 && !!typed.trim())) && (
+                <button
+                  type="button"
+                  className={button}
+                  disabled={busy}
+                  onClick={() => void run(() => persist())}
+                >
+                  {busy
+                    ? "Processing…"
+                    : retry
+                      ? "Retry upload"
+                      : replaceId
+                        ? "Save replacement"
+                        : role === "paper"
+                          ? "Save question paper"
+                          : "Save official solution"}
+                </button>
+              )}
+            </>
           )}
-          <div className="flex gap-3 flex-wrap">
+          <div className="flex flex-wrap gap-4">
             {step === 3 && (
               <button
-                disabled={busy || !!files.length}
+                disabled={busy || !!files.length || !!typed.trim()}
                 onClick={() => {
                   setSelectionError("");
                   setError("");
+                  setMessage("");
                   setStep(2);
                 }}
               >
@@ -476,54 +793,38 @@ export function ExamDraftView({
             <button
               className={button}
               disabled={
-                busy ||
-                (!count && !files.length && !(step === 3 && typed.trim()))
+                !mayContinue || !!typed.trim() || (step === 3 && !otherCount)
               }
-              onClick={() =>
-                void run(async () => {
-                  setOperation("upload");
-                  setSelectionError("");
-                  let d = draft;
-                  if (
-                    count +
-                      files.length +
-                      Number(step === 3 && !!typed.trim()) >
-                    limits.pages
-                  )
-                    throw Error("Too many pages for this document.");
-                  for (const [i, file] of files.entries()) {
-                    if (file.size > limits.bytes)
-                      throw Error(
-                        "Compress " + file.name + " to the file size limit.",
-                      );
-                    setMessage("Uploading " + (i + 1) + " of " + files.length);
-                    const body = new FormData();
-                    body.set("file", file);
-                    body.set("role", role);
-                    body.set("id", d.examDraftId);
-                    body.set("revision", String(d.revision));
-                    const revision = d.revision;
-                    d = await save(body);
-                    setFiles(files.slice(i + 1));
-                    if (revision === d.revision)
-                      throw Error(
-                        "That file was already saved. Check the source pages below before continuing.",
-                      );
-                  }
-                  if (step === 3 && typed.trim()) {
-                    await save({ ...ref(d), action: "typed", text: typed });
-                    setTyped("");
-                  }
-                  setStep(step + 1);
-                  setMessage("");
-                })
-              }
+              onClick={() => {
+                setError("");
+                setMessage("");
+                setReplaceId(undefined);
+                setStep(step + 1);
+              }}
             >
-              Save and continue
+              {step === 2
+                ? "Continue to official solution"
+                : "Continue to extraction"}
             </button>
           </div>
         </section>
       )}
+      {draft?.pendingRemoval?.length ? (
+        <p role="alert">
+          The document is detached. Private storage cleanup is pending.{" "}
+          <button
+            disabled={busy}
+            className="underline"
+            onClick={() =>
+              void run(async () => {
+                await save({ ...ref(draft), action: "cleanup" });
+              })
+            }
+          >
+            Retry cleanup
+          </button>
+        </p>
+      ) : null}
       {draft && step === 4 && (
         <section className={panel}>
           <h3 className="font-bold">
@@ -536,7 +837,7 @@ export function ExamDraftView({
             value={done}
           />
           <p>
-            Starting locks the source pages. Keep this screen open or resume
+            Extraction uses the saved sources. Keep this screen open or resume
             later. After interruption, wait 75 seconds and check progress.
             Retrying a failed page may use additional NVIDIA tokens.
           </p>
@@ -547,20 +848,30 @@ export function ExamDraftView({
             >
               Review or enter manually
             </button>
-            {!draft.rubric && !pages.some((p) => p.attempts) && (
+            {canChange && (
               <button disabled={busy} onClick={() => setStep(3)}>
                 Back to solutions
               </button>
             )}
-            <button
-              className={button}
-              disabled={busy}
-              onClick={() => void run(() => processPages(draft))}
-            >
-              {pages.some((p) => p.attempts)
-                ? "Check and resume"
-                : "Start extraction"}
-            </button>
+            {pages.some((p) => p.state === "failed" && p.attempts < 3) ? (
+              <p role="alert">
+                Extraction paused. Retry the failed page or review manually.
+              </p>
+            ) : (
+              pages.some(
+                (p) => p.state === "pending" || p.state === "running",
+              ) && (
+                <button
+                  className={button}
+                  disabled={busy}
+                  onClick={() => void run(() => processPages(draft))}
+                >
+                  {pages.some((p) => p.attempts)
+                    ? "Check and resume"
+                    : "Start extraction"}
+                </button>
+              )
+            )}
           </div>
         </section>
       )}
@@ -568,11 +879,25 @@ export function ExamDraftView({
         {message || (busy ? "Saving progress..." : "")}
         {error && (
           <p role="alert" className="text-red-700">
-            {error}
+            {error}{" "}
+            {draft && !dirty && (
+              <button
+                disabled={busy}
+                className="underline"
+                onClick={() =>
+                  void run(async () => {
+                    await save(undefined, draft.examDraftId);
+                    setRetry(false);
+                  })
+                }
+              >
+                Reload saved progress
+              </button>
+            )}
           </p>
         )}
       </div>
-      {pages.length > 0 && (
+      {pages.length > 0 && step >= 4 && (
         <section className={panel}>
           <h3 className="font-semibold">Source pages</h3>
           {pages.map((p) => (

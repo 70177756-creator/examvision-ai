@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { getDbConnection } from "@/db";
 import { examDrafts as drafts, approvedRubrics } from "@/db/schema";
 import type { AuthUser } from "./auth";
-import { readFile, storeReference } from "./blobStorage";
+import { discardReference, readFile, storeReference } from "./blobStorage";
 import {
   detailsSchema,
   editSchema,
@@ -39,6 +39,8 @@ const command = z.discriminatedUnion("action", [
   }),
   z.strictObject({ ...ref, action: z.literal("revise") }),
   z.strictObject({ ...ref, action: z.literal("archive") }),
+  z.strictObject({ ...ref, action: z.literal("remove"), fileId: z.uuid() }),
+  z.strictObject({ ...ref, action: z.literal("cleanup") }),
   z.strictObject({ ...ref, action: z.literal("validate") }),
   z.strictObject({
     ...ref,
@@ -67,6 +69,8 @@ const upload = z.strictObject({
     .transform(Number),
   role: roleSchema,
   file: z.instanceof(File),
+  replaceId: z.uuid().optional(),
+  details: z.string().max(24000).optional(),
 });
 const owns = (owner: string, id: string) =>
   and(eq(drafts.ownerId, owner), eq(drafts.id, id));
@@ -105,7 +109,10 @@ export async function readDrafts(owner: string, id: string | null) {
   }
   const { db } = await getDbConnection();
   return {
-    limits: { bytes: positive("UPLOAD_BYTES", 3000000, 3000000), pages: pagesLimit() },
+    limits: {
+      bytes: positive("UPLOAD_BYTES", 3000000, 3000000),
+      pages: pagesLimit(),
+    },
     drafts: await db!
       .select({
         id: drafts.id,
@@ -193,14 +200,201 @@ export function approvalStatement(
   return sql`select approve_exam_draft(${id}::uuid,${ownerId},${revision},${examId},${JSON.stringify(payload)}::jsonb,${digest}) as approval`;
 }
 
+type Upload = z.infer<typeof upload>;
+const hashFile = (bytes: Buffer) =>
+  createHash("sha256").update(bytes).digest("hex");
+
+function editable(data: DraftData) {
+  if (
+    data.rubric ||
+    data.edits.length ||
+    data.pages.some((p) => p.state === "running")
+  )
+    throw new RequestError(409, undefined, "locked");
+}
+
+async function prepareSource(
+  file: File,
+  role: SourcePage["role"],
+  bytes: Buffer,
+  remaining: number,
+) {
+  const mime = file.type;
+  if (
+    !bytes.length ||
+    !["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(mime)
+  )
+    throw new RequestError(400, undefined, "format");
+  if (bytes.length > positive("UPLOAD_BYTES", 3000000, 3000000))
+    throw new RequestError(413, undefined, "bytes");
+  let count: number;
+  if (mime === "application/pdf") count = (await referencePdf(bytes)).count;
+  else {
+    try {
+      count = await validateUpload(bytes, mime);
+    } catch (e) {
+      if (e instanceof RequestError)
+        throw new RequestError(
+          e.status,
+          undefined,
+          e.status === 413 ? "limit" : "format",
+        );
+      throw e;
+    }
+  }
+  if (!count || count > remaining)
+    throw new RequestError(413, undefined, "pages");
+  const fileName =
+    file.name
+      .split(/[\\/]/)
+      .pop()
+      ?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
+      .slice(0, 255) || "Document";
+  const fileId = await storeReference(bytes, mime).catch(() => {
+    throw new RequestError(503, undefined, "storage");
+  });
+  const contentHash = hashFile(bytes);
+  return Array.from({ length: count }, (_, i): SourcePage => ({
+    role,
+    fileName,
+    fileBytes: bytes.length,
+    fileId,
+    contentHash,
+    mime,
+    id: randomUUID(),
+    page: i + 1,
+    filePage: i + 1,
+    state: "pending",
+    attempts: 0,
+  }));
+}
+
+async function createWithPaper(user: AuthUser, cmd: Upload) {
+  if (cmd.role !== "paper" || cmd.revision !== 0 || cmd.replaceId)
+    throw new RequestError();
+  const parsed = detailsSchema.safeParse(JSON.parse(cmd.details!));
+  if (!parsed.success) throw new RequestError();
+  const details = parsed.data;
+  const bytes = Buffer.from(await cmd.file.arrayBuffer());
+  const { db } = await getDbConnection();
+  const replay = (row: Row) => {
+    if (
+      !row.data.pages.some(
+        (p) => p.role === "paper" && p.contentHash === hashFile(bytes),
+      ) ||
+      Object.entries(details).some(
+        ([key, value]) =>
+          row.data.details[key as keyof typeof details] !== value,
+      )
+    )
+      throw new RequestError(409);
+    return view(row);
+  };
+  const [prior] = await db!.select().from(drafts).where(owns(user.id, cmd.id));
+  if (prior) return replay(prior);
+  const pages = await prepareSource(cmd.file, "paper", bytes, pagesLimit());
+  // One insert for the details and every validated page. A unique request UUID
+  // also recovers a lost create response without another private upload.
+  const [created] = await db!
+    .insert(drafts)
+    .values({
+      id: cmd.id,
+      ownerId: user.id,
+      data: { details, pages, edits: [] },
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (created) return view(created);
+  await discardReference(pages[0].fileId!);
+  return replay(await load(user.id, cmd.id));
+}
+
+// Persist the detach first. A storage failure must never leave a draft pointing
+// at deleted bytes. Cleanup is repeatable and checks all remaining references.
+async function cleanup(row: Row) {
+  if (!row.data.pendingRemoval?.length) return view(row);
+  for (const id of row.data.pendingRemoval) {
+    try {
+      await discardReference(id);
+    } catch {
+      return view(row);
+    }
+  }
+  const { db } = await getDbConnection();
+  const [updated] = await db!
+    .update(drafts)
+    .set({ data: sql`${drafts.data} - 'pendingRemoval'` })
+    .where(and(owns(row.ownerId, row.id), eq(drafts.revision, row.revision)))
+    .returning();
+  return view(updated || (await load(row.ownerId, row.id)));
+}
+
+async function changeSource(
+  row: Row,
+  cmd: (Upload & { action: "upload" }) | { action: "remove"; fileId: string },
+) {
+  const { pages } = row.data;
+  const replaceId = cmd.action === "remove" ? cmd.fileId : cmd.replaceId;
+  const target = replaceId
+    ? pages.find((p) => p.fileId === replaceId)
+    : undefined;
+  if (replaceId && !target) throw new RequestError(404);
+  const role = cmd.action === "remove" ? target!.role : cmd.role;
+  if (target && target.role !== role) throw new RequestError(404);
+  editable(row.data);
+  const kept = pages.filter((p) => !target || p.fileId !== target.fileId);
+  const offset = kept.filter((p) => p.role === role).length;
+  let incoming: SourcePage[] = [];
+  if (cmd.action === "upload") {
+    const bytes = Buffer.from(await cmd.file.arrayBuffer());
+    const hash = hashFile(bytes);
+    if (pages.some((p) => p.role === role && p.contentHash === hash)) {
+      if (target && target.contentHash !== hash) throw new RequestError(409);
+      return view(row);
+    }
+    incoming = await prepareSource(
+      cmd.file,
+      role,
+      bytes,
+      pagesLimit() - offset,
+    );
+  }
+  const group = kept.filter((p) => p.role === role);
+  group.splice(target ? target.page - 1 : group.length, 0, ...incoming);
+  group.forEach((p, i) => {
+    p.page = i + 1;
+  });
+  const other = kept.filter((p) => p.role !== role);
+  row.data.pages =
+    role === "paper" ? [...group, ...other] : [...other, ...group];
+  if (replaceId)
+    row.data.pendingRemoval = [...(row.data.pendingRemoval ?? []), replaceId];
+  row.data.lifecycle = "draft";
+  row.data.reviewed = false;
+  delete row.data.matches;
+  let updated: Row;
+  try {
+    updated = await save(row);
+  } catch (e) {
+    // Only a definite compare-and-swap rejection proves our new blob lost.
+    if (e instanceof RequestError && e.status === 409 && incoming.length)
+      await discardReference(incoming[0].fileId!);
+    throw e;
+  }
+  return cleanup(updated);
+}
+
 async function parseCommand(req: Request) {
   if (req.headers.get("content-type")?.startsWith("multipart/form-data")) {
     const form = await req.formData().catch(() => {
       throw new RequestError();
     });
     const result = upload.safeParse(Object.fromEntries(form));
-    if (!result.success || Array.from(form.keys()).length !== 4)
-      throw new RequestError();
+    if (
+      !result.success ||
+      Array.from(form.keys()).length !== Object.keys(result.data).length
+    )
+      throw new RequestError(400, undefined, "upload");
     return { action: "upload" as const, ...result.data };
   }
   const result = command.safeParse(await req.json());
@@ -222,6 +416,8 @@ export async function changeDraft(
       .returning();
     return view(created);
   }
+  if (cmd.action === "upload" && cmd.details !== undefined)
+    return createWithPaper(user, cmd);
   const row = await load(user.id, cmd.id);
   if (cmd.action === "revise") {
     if (row.revision !== cmd.revision || row.data.lifecycle !== "approved")
@@ -250,6 +446,9 @@ export async function changeDraft(
     throw new RequestError(409);
   }
   const { pages, edits } = row.data;
+  if (cmd.action === "remove" || cmd.action === "upload")
+    return changeSource(row, cmd);
+  if (cmd.action === "cleanup") return cleanup(row);
   if (cmd.action === "archive") {
     row.data.lifecycle = "archived";
     return view(await save(row));
@@ -412,37 +611,18 @@ export async function changeDraft(
       throw new RequestError(413);
   } else {
     if (pages.some((p) => p.state !== "pending")) throw new RequestError(409);
-    const role = cmd.action === "typed" ? "solution" : cmd.role;
-    const offset = pages.filter((p) => p.role === role).length;
-    let count = 1,
-      source: Partial<SourcePage>;
-    if (cmd.action === "typed") {
-      source = { typed: cmd.text };
-    } else {
-      const bytes = Buffer.from(await cmd.file.arrayBuffer());
-      const mime = cmd.file.type;
-      const contentHash = createHash("sha256").update(bytes).digest("hex");
-      // A retry after a lost response must not append the same source twice.
-      if (pages.some(p => p.role === role && p.contentHash === contentHash))
-        return view(row);
-      count =
-        mime === "application/pdf"
-          ? (await referencePdf(bytes)).count
-          : await validateUpload(bytes, mime);
-      if (offset + count > pagesLimit()) throw new RequestError(413);
-      source = { mime, contentHash, fileId: await storeReference(bytes, mime) };
-    }
-    if (offset + count > pagesLimit()) throw new RequestError(413);
-    for (let i = 1; i <= count; i++)
-      pages.push({
-        ...source,
-        id: crypto.randomUUID(),
-        role,
-        page: offset + i,
-        filePage: i,
-        state: "pending",
-        attempts: 0,
-      });
+    const offset = pages.filter((p) => p.role === "solution").length;
+    if (offset >= pagesLimit()) throw new RequestError(413, undefined, "pages");
+    if (pages.some((p) => p.typed === cmd.text)) return view(row);
+    pages.push({
+      typed: cmd.text,
+      id: randomUUID(),
+      role: "solution",
+      page: offset + 1,
+      filePage: 1,
+      state: "pending",
+      attempts: 0,
+    });
   }
   return view(await save(row));
 }

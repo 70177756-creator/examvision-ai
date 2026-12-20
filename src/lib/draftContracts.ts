@@ -81,6 +81,8 @@ export type SourcePage = {
   filePage: number;
   fileId?: string;
   contentHash?: string;
+  fileName?: string;
+  fileBytes?: number;
   mime?: string;
   typed?: string;
   state: "pending" | "running" | "failed" | "done";
@@ -96,6 +98,7 @@ export interface DraftData {
   details: z.infer<typeof detailsSchema>;
   pages: SourcePage[];
   edits: DraftEdit[];
+  pendingRemoval?: string[];
   rubric?: RubricEdit[];
   matches?: Record<string, string | null>;
   reviewed?: boolean;

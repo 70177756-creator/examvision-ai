@@ -34,7 +34,7 @@ export async function referencePdf(bytes: Buffer, page = 0, forceImage = false):
       const timer = setTimeout(() => reject(new RequestError(408)), 12000);
       task.once("message", (m) => {
         clearTimeout(timer);
-        if (m.error) reject(new RequestError(m.error));
+        if (m.error) reject(new RequestError(m.error, undefined, m.kind));
         else resolve(m);
       });
       task.once("error", () => {
