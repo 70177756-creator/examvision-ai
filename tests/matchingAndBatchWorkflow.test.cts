@@ -1667,6 +1667,7 @@ if (process.env.EXAMVISION_TEST_CHROME) {
       const pageErrors = [];
       const scanPosts = [];
       let gradePosts = 0;
+      const ocrPosts = [];
       page.on("pageerror", (e) => pageErrors.push(e.message));
       page.on("dialog", (d) => d.accept());
 
@@ -1692,8 +1693,14 @@ if (process.env.EXAMVISION_TEST_CHROME) {
         }
         if (u.pathname === "/api/grade" && req.method() === "POST") gradePosts++;
         if (/^\/api\/scan\/pages\/[^/]+\/ocr$/.test(u.pathname)) {
-          return route.fulfill({ json: { ocr: { segments: [{ confidence: 0.32, uncertain: true }] } } });
+          ocrPosts.push(u.pathname);
+          if (ocrPosts.length === 1) {
+            return route.fulfill({ status: 503, headers: { "Retry-After": "1" }, json: { code: "provider_unavailable", autoRetry: true } });
+          }
+          return route.fulfill({ json: { ocrVersion: 1, ocr: { usedVisionApi: true, segments: [{ confidence: 0.32, uncertain: true }] } } });
         }
+        if (/^\/api\/scan\/pages\/[^/]+\/answers$/.test(u.pathname))
+          return route.fulfill({ json: { teacher_answers_revision: 0, teacher_answers: [] } });
         const routes = {
           "/api/state": stateRoute,
           "/api/drafts": draftsRoute,
@@ -1767,6 +1774,11 @@ if (process.env.EXAMVISION_TEST_CHROME) {
       const approvedExamSelect = page.getByRole("combobox", { name: "Examination", exact: true });
       await approvedExamSelect.selectOption({ label: "Browser EV-001 Exam · Rubric v1" });
       const approvedExamId = await approvedExamSelect.inputValue();
+      const mcq = page.getByRole("region", { name: "Question 1 answer", exact: true });
+      await mcq.getByText("Question 1 · MCQ", { exact: true }).waitFor();
+      assert.equal(await mcq.getByRole("combobox").count(), 4);
+      await mcq.getByText(/Part \(a\) · 1 mark\b/).waitFor();
+      await mcq.getByRole("option", { name: "B · Supervised learning", exact: true }).waitFor({state:"attached"});
       const png = await sharp({
         create: { width: 360, height: 480, channels: 3, background: "white" },
       }).png().toBuffer();
@@ -1784,7 +1796,10 @@ if (process.env.EXAMVISION_TEST_CHROME) {
       ]);
       await page.getByRole("checkbox", { name: /I confirm visible personal headers/ }).check();
       await page.getByRole("button", { name: "Grade Paper", exact: true }).first().click();
+      await batch.getByText(/Retrying the saved page/).waitFor();
       await page.getByText("Lowest OCR confidence 32%").waitFor();
+      assert.deepEqual(ocrPosts, [ocrPosts[0], ocrPosts[0]]);
+      assert.equal(scanPosts.length, 2);
       await page.getByRole("button", { name: "Review handwriting" }).waitFor();
       assert.equal(gradePosts, 0);
 

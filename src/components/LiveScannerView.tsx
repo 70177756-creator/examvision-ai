@@ -1,5 +1,9 @@
 "use client";
 
+import { ocrProblems, retryHint, retrySeconds, type OcrFailure } from "@/lib/ocrRecovery";
+import { requestStudentOcr, StudentOcrError } from "@/lib/studentOcrRequest";
+import { confirmedStudentOption } from "@/lib/studentQuestion";
+import { StudentAnswerField } from "./StudentAnswerField";
 import { Modal } from "@/components/ui/Primitives";
 
 import { GradingPanel, useGrading } from "./GradingProgress";
@@ -189,6 +193,16 @@ export function LiveScannerView() {
   const [compareOriginalId, setCompareOriginalId] = useState<string | null>(null);
   const [processingPageId, setProcessingPageId] = useState<string | null>(null);
   const [ocrPageId, setOcrPageId] = useState<string | null>(null);
+  const ocrRequest = useRef<AbortController | null>(null);
+  const [ocrTime, setOcrTime] = useState(Date.now);
+  const [ocrFailure, setOcrFailure] = useState<Record<string, OcrFailure>>({});
+  const waitingForOcr = Object.values(ocrFailure).some(failure => retrySeconds(failure.retryAt, ocrTime) > 0);
+  useEffect(() => {
+    if (!waitingForOcr) return;
+    const tick = window.setInterval(() => setOcrTime(Date.now()), 500);
+    return () => window.clearInterval(tick);
+  }, [waitingForOcr]);
+  useEffect(() => () => ocrRequest.current?.abort(), []);
 
   useEffect(() => {
     if (restoreDone || exams.length === 0 || !currentUser) return;
@@ -278,9 +292,14 @@ export function LiveScannerView() {
         const data = await r.json();
         if (!active) return;
         const ref = "/api/files/" + data.corrected_document_id;
+        const last = data.ocr_history?.at(-1);
+        if (data.ocr_status === "failed" && last?.kind === "ocr_failure" && Object.hasOwn(ocrProblems, last.code)) {
+          setOcrTime(Date.now());
+          setOcrFailure(prev => ({ ...prev, [page.id]: last }));
+        }
         const saved: OcrAnswerSegment[] = data.teacher_answers_revision
           ? data.teacher_answers
-          : (data.ocr_history?.at(-1)?.result?.segments ?? []);
+          : (data.ocr_history?.filter((entry: { result?: unknown }) => entry.result).at(-1)?.result?.segments ?? []);
         setScannedPages((prev) =>
           prev.map((p) =>
             p.id === page.id
@@ -301,7 +320,7 @@ export function LiveScannerView() {
             ...s,
             pageId: page.id,
             segmentId: s.segmentId.startsWith("pending:") ? page.id + ":" + i : s.segmentId,
-            uncertain: s.uncertain || data.ocr_status === "stale",
+            uncertain: s.uncertain || (!data.teacher_answers_revision && data.ocr_status !== "complete"),
           })),
         ]);
         setMappingRevision((prev) => ({ ...prev, [page.id]: Number(data.teacher_answers_revision) }));
@@ -1125,46 +1144,33 @@ export function LiveScannerView() {
     }
   };
   const retryPageOcr = async (page: ScannedPageRecord) => {
-    if (!currentExam || ocrPageId) return;
-    if (
-      !window.confirm(
-        "Send this page to NVIDIA for transcription? Crop out names and roll numbers first. You can also type answers manually.",
-      )
-    )
-      return;
+    if (!currentExam || ocrRequest.current || retrySeconds(ocrFailure[page.id]?.retryAt ?? 0)) return;
+    if (!window.confirm("Send this page to NVIDIA for transcription? Crop out names and roll numbers first. You can also type answers manually.")) return;
+    const controller = new AbortController();
+    ocrRequest.current = controller;
     setOcrPageId(page.id);
+    setScanNotice(null);
+    const remember = (failure: OcrFailure) => {
+      setOcrTime(Date.now());
+      setOcrFailure(prev => ({ ...prev, [page.id]: failure }));
+    };
     try {
-      const response = await fetch(`/api/scan/pages/${page.id}/ocr`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ examId: currentExam.id, pageNumber: page.pageNumber }),
+      const result = await requestStudentOcr(page, currentExam.id, remember, controller.signal);
+      setScannedPages(prev => prev.map(p => p.id === page.id ? { ...p, ocrStatus: "complete", ocrVersion: result.ocrVersion } : p));
+      setOcrFailure(prev => {
+        const next = { ...prev };
+        delete next[page.id];
+        return next;
       });
-      const result = await response.json();
-      if (!response.ok)
-        throw new Error(
-          response.status === 429
-            ? "OCR rate limit reached. Use manual entry or wait before retrying."
-            : response.status === 409
-              ? "OCR is already running or current. Refresh the page status shortly."
-              : "OCR unavailable. The page is saved. Enter answers manually or retry later.",
-        );
-      setScannedPages((prev) =>
-        prev.map((p) =>
-          p.id === page.id ? { ...p, ocrStatus: "complete", ocrVersion: result.ocrVersion } : p,
-        ),
-      );
       applyExtractedAnswers(result.ocr, page.id, page.pageNumber);
-      notify(
-        "NVIDIA OCR completed on the corrected image. Existing teacher-entered answers were preserved.",
-      );
+      setScanNotice("Page read. Check the extracted answers before grading.");
     } catch (error) {
-      setScannedPages((prev) => prev.map((p) => (p.id === page.id ? { ...p, ocrStatus: "failed" } : p)));
-      notify(
-        error instanceof Error
-          ? error.message
-          : "NVIDIA OCR failed. The page remains saved for manual answer entry or retry.",
-      );
+      if (controller.signal.aborted) return;
+      if (error instanceof StudentOcrError) remember(error.failure);
+      setScannedPages(prev => prev.map(p => p.id === page.id ? { ...p, ocrStatus: "failed" } : p));
+      if (!(error instanceof StudentOcrError)) setScanNotice("Could not read the page. The saved image is available for manual review.");
     } finally {
+      ocrRequest.current = null;
       setOcrPageId(null);
     }
   };
@@ -1238,8 +1244,15 @@ export function LiveScannerView() {
         sourceSegmentIds = evidence.map((s) => s.segmentId);
       answersPayload[q.id] =
         q.type === "MCQ"
-          ? { text: val, selectedOption: val, ocrConfidence: qConf, sourcePageIds, sourceSegmentIds }
+          ? { text: val, selectedOption: confirmedStudentOption(val, evidence), ocrConfidence: qConf, sourcePageIds, sourceSegmentIds }
           : { text: val, ocrConfidence: qConf, sourcePageIds, sourceSegmentIds };
+    }
+
+    if (scannedPages.some(page => page.ocrStatus === "failed") && Object.entries(answersPayload).some(
+      ([id, answer]) => !answer.text.trim() && answerDrafts[id] === undefined,
+    )) {
+      notify("Extraction failed on a saved page. Enter the verified answers or explicitly mark each missing answer blank.");
+      return;
     }
 
     const blanks = Object.values(answersPayload).filter((a) => !a.text.trim()).length;
@@ -1748,18 +1761,26 @@ export function LiveScannerView() {
                       Crop / rotate / enhance
                     </button>
                     {pg.ocrStatus !== "complete" && (
+                      <div className="grid gap-1">
                       <button
                         type="button"
-                        disabled={!!ocrPageId || saving || !!processingPageId}
+                        disabled={!!ocrPageId || saving || !!processingPageId || retrySeconds(ocrFailure[pg.id]?.retryAt ?? 0, ocrTime) > 0}
                         onClick={() => void retryPageOcr(pg)}
                         className="px-2 py-1 rounded border text-[10px]"
                       >
                         {ocrPageId === pg.id
-                          ? "NVIDIA OCR…"
+                          ? "Reading page…"
                           : pg.ocrStatus === "not_run"
                             ? "Read with NVIDIA OCR"
-                            : "Retry NVIDIA OCR"}
+                            : "Retry extraction"}
                       </button>
+                        {ocrFailure[pg.id] && (
+                          <div role="status" className="text-xs text-amber-800">
+                            <p>{ocrProblems[ocrFailure[pg.id].code].message}</p>
+                            <p>{retryHint(ocrFailure[pg.id], ocrTime)}</p>
+                          </div>
+                        )}
+                      </div>
                     )}
                     <button
                       type="button"
@@ -2228,16 +2249,6 @@ export function LiveScannerView() {
               key={q.id}
               className="p-3 rounded bg-light-surface border border-light-outline-variant flex flex-col gap-1.5"
             >
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span>
-                  Q{q.sourceNumber?.filter(Boolean).join(".") || q.number} ·{" "}
-                  {QUESTION_TYPE_LABELS[q.type]}
-                </span>
-                <span className="font-mono text-light-primary">{q.maxMarks} marks</span>
-              </div>
-              <p className="text-xs text-light-on-surface-variant line-clamp-2">
-                {q.prompt || "No question text entered"}
-              </p>
               {answerDrafts[q.id] !== undefined && (
                 <button
                   className="text-xs underline text-left"
@@ -2252,27 +2263,17 @@ export function LiveScannerView() {
                   Manual override active ? restore mapped answer
                 </button>
               )}
-              {q.type === "MCQ" ? (
-                <select
-                  value={answerDrafts[q.id] ?? confirmation.answers[q.id] ?? ""}
-                  onChange={(e) => setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs font-semibold bg-white"
-                >
-                  <option value="">-- Select student&apos;s marked option --</option>
-                  <option value="A">Option A</option>
-                  <option value="B">Option B</option>
-                  <option value="C">Option C</option>
-                  <option value="D">Option D</option>
-                  <option value="AMBIGUOUS">Unclear / Multiple options marked</option>
-                </select>
-              ) : (
-                <textarea
-                  rows={2}
-                  value={answerDrafts[q.id] ?? confirmation.answers[q.id] ?? ""}
-                  onChange={(e) => setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                  placeholder="Use Read with NVIDIA OCR on a saved page, or type the student's answer..."
-                  className="px-2.5 py-1.5 rounded border border-light-outline-variant text-xs bg-white font-body"
-                />
+              <StudentAnswerField
+                question={q}
+                value={answerDrafts[q.id] ?? confirmation.answers[q.id] ?? ""}
+                onChange={value => setAnswerDrafts(prev => ({ ...prev, [q.id]: value }))}
+                segments={answerDrafts[q.id] === undefined ? answerSegments.filter(s => s.questionId === q.id) : []}
+              />
+              {scannedPages.some(page => page.ocrStatus === "failed") && answerDrafts[q.id] === undefined && !confirmation.answers[q.id] && (
+                <button type="button" className="ev-secondary self-start"
+                  onClick={() => setAnswerDrafts(prev => ({ ...prev, [q.id]: "" }))}>
+                  Confirm this answer is blank
+                </button>
               )}
             </div>
           ))}
