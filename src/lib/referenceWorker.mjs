@@ -33,6 +33,33 @@ async function processPdf() {
   } finally {
     await pdf.destroy?.();
   }
+  async function pageText(p) {
+    return (await p.getTextContent()).items
+      .map((i) => i.str + (i.hasEOL ? "\n" : " "))
+      .join("")
+      .trim();
+  }
+
+  // A page break can leave only a running header/footer and the printed
+  // total. Require the same pagination line on page one and no other text.
+  async function printedTotal(index, text) {
+    if (index !== count || index < 2 || text.length > 180) return;
+    const lines = text
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length !== 2) return;
+    const total = lines.find((s) =>
+      /^(?:grand\s+)?total\s*:?\s*\d+(?:\.\d+)?\.?$/i.test(s),
+    );
+    const marker = lines.find((s) => s !== total);
+    const number = marker?.match(/\bpage\s*(\d+)\b/i);
+    if (!total || !marker || !number || Number(number[1]) !== index) return;
+    const expected = marker.replace(number[0], number[0].replace(/\d+$/, "1"));
+    const first = await pageText(await pdf.getPage(1));
+    if (first.split("\n").some((s) => s.trim() === expected)) return total;
+  }
+
   async function processPage(index) {
     const p = await pdf.getPage(index);
     const ops = await p.getOperatorList({
@@ -47,10 +74,7 @@ async function processPdf() {
         )
         .map(([, value]) => value),
     );
-    const text = (await p.getTextContent()).items
-      .map((i) => i.str + (i.hasEOL ? "\n" : " "))
-      .join("")
-      .trim();
+    const text = await pageText(p);
     if (
       !workerData.forceImage &&
       text.length >= 20 &&
@@ -59,7 +83,7 @@ async function processPdf() {
       /[\p{L}\p{N}]/u.test(text) &&
       !ops.fnArray.some((code) => visual.has(code))
     )
-      return { count, text };
+      return { count, text, printedTotal: await printedTotal(index, text) };
     const unit = p.getViewport({ scale: 1 });
     const viewport = p.getViewport({
       scale: Math.min(2, 1800 / Math.max(unit.width, unit.height)),
