@@ -116,7 +116,7 @@ export function GradingPipeline({
 
       {/* Horizontal on Desktop (lg+), Vertical Timeline on Mobile/Tablet */}
       <ol className="ev-stages">
-        {stages.map((stage, idx) => {
+        {stages.map((stage) => {
           const BaseIcon = STAGE_ICONS[stage.id] || ClipboardCheck;
 
           const cardStyles: Record<PipelineStageStatus, string> = {
@@ -173,7 +173,7 @@ export function GradingPipeline({
                     </span>
                     <div className="min-w-0">
                       <p className="text-[10px] font-semibold uppercase tracking-wider opacity-70">
-                        {idx + 1}. {statusLabel(stage.status)}
+                        {statusLabel(stage.status)}
                       </p>
                       <h4 className="font-headline text-xs font-bold leading-snug">
                         {stage.label}

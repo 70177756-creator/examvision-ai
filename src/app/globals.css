@@ -13,6 +13,8 @@
   --ev-muted: #475569;
   --ev-accent: #2563eb;
   --ev-indigo: #4f46e5;
+  --ev-focus: #2563eb;
+  color-scheme: light;
 }
 
 html,
@@ -22,11 +24,10 @@ body {
   font-family: "Inter", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
 }
 
 *:focus-visible {
-  outline: 2px solid #4f46e5;
+  outline: 2px solid var(--ev-focus);
   outline-offset: 2px;
 }
 
@@ -165,3 +166,126 @@ section:has(> .ev-stages) { container-type: inline-size; }
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.4) !important;
   }
 }
+
+.dark {
+  color-scheme: dark;
+  --ev-semantic-light-background: 17 24 39;
+  --ev-semantic-light-on-background: 241 245 249;
+  --ev-semantic-light-surface: 17 24 39;
+  --ev-semantic-light-surface-dim: 39 54 75;
+  --ev-semantic-light-surface-bright: 38 53 76;
+  --ev-semantic-light-surface-container-lowest: 27 37 55;
+  --ev-semantic-light-surface-container-low: 32 45 66;
+  --ev-semantic-light-surface-container: 38 53 76;
+  --ev-semantic-light-surface-container-high: 51 67 90;
+  --ev-semantic-light-surface-container-highest: 67 83 108;
+  --ev-semantic-light-on-surface: 241 245 249;
+  --ev-semantic-light-surface-variant: 51 67 90;
+  --ev-semantic-light-on-surface-variant: 188 201 220;
+  --ev-semantic-light-outline: 129 147 175;
+  --ev-semantic-light-outline-variant: 60 76 100;
+  --ev-semantic-light-secondary-container: 46 48 91;
+  --ev-semantic-light-on-secondary-container: 213 214 255;
+  --ev-semantic-light-error-container: 72 40 57;
+  --ev-semantic-light-on-error-container: 255 194 206;
+  --ev-semantic-light-emerald-container: 24 63 57;
+  --ev-semantic-light-on-emerald-container: 145 231 191;
+  --ev-semantic-light-amber-container: 73 57 34;
+  --ev-semantic-light-on-amber-container: 255 217 140;
+  --ev-semantic-light-tertiary-container: 25 60 66;
+  --ev-semantic-light-on-tertiary-container: 160 238 227;
+  --ev-bg-white: 27 37 55;
+  --ev-bg-slate-50: 32 45 66;
+  --ev-bg-slate-100: 38 53 76;
+  --ev-bg-slate-200: 52 68 93;
+  --ev-bg-blue-50: 29 53 88;
+  --ev-bg-blue-100: 29 53 88;
+  --ev-bg-indigo-50: 46 48 91;
+  --ev-bg-indigo-100: 46 48 91;
+  --ev-bg-emerald-50: 24 63 57;
+  --ev-bg-emerald-100: 24 63 57;
+  --ev-bg-amber-50: 73 57 34;
+  --ev-bg-amber-100: 73 57 34;
+  --ev-bg-rose-50: 72 40 57;
+  --ev-bg-rose-100: 72 40 57;
+  --ev-bg-red-50: 72 40 57;
+  --ev-bg-red-100: 72 40 57;
+  --ev-text-slate-400: 162 179 203;
+  --ev-text-slate-500: 173 190 212;
+  --ev-text-slate-600: 188 201 220;
+  --ev-text-slate-700: 208 219 234;
+  --ev-text-slate-800: 225 233 244;
+  --ev-text-slate-900: 241 245 249;
+  --ev-text-slate-950: 248 250 252;
+  --ev-text-blue-600: 164 203 255;
+  --ev-text-blue-700: 164 203 255;
+  --ev-text-blue-800: 164 203 255;
+  --ev-text-blue-900: 164 203 255;
+  --ev-text-blue-950: 164 203 255;
+  --ev-text-indigo-600: 195 197 255;
+  --ev-text-indigo-700: 195 197 255;
+  --ev-text-indigo-800: 195 197 255;
+  --ev-text-indigo-900: 195 197 255;
+  --ev-text-indigo-950: 195 197 255;
+  --ev-text-emerald-600: 145 231 191;
+  --ev-text-emerald-700: 145 231 191;
+  --ev-text-emerald-800: 145 231 191;
+  --ev-text-emerald-900: 145 231 191;
+  --ev-text-emerald-950: 145 231 191;
+  --ev-text-amber-600: 255 217 140;
+  --ev-text-amber-700: 255 217 140;
+  --ev-text-amber-800: 255 217 140;
+  --ev-text-amber-900: 255 217 140;
+  --ev-text-amber-950: 255 217 140;
+  --ev-text-rose-600: 255 194 206;
+  --ev-text-rose-700: 255 194 206;
+  --ev-text-rose-800: 255 194 206;
+  --ev-text-rose-900: 255 194 206;
+  --ev-text-rose-950: 255 194 206;
+  --ev-text-red-600: 255 194 206;
+  --ev-text-red-700: 255 194 206;
+  --ev-text-red-800: 255 194 206;
+  --ev-text-red-900: 255 194 206;
+  --ev-text-red-950: 255 194 206;
+  --ev-text-light-primary: 164 203 255;
+  --ev-line-slate-100: 51 67 90;
+  --ev-line-slate-200: 60 76 100;
+  --ev-line-slate-300: 86 103 130;
+  --ev-line-blue-200: 29 53 88;
+  --ev-line-blue-300: 29 53 88;
+  --ev-line-indigo-200: 46 48 91;
+  --ev-line-indigo-300: 46 48 91;
+  --ev-line-emerald-200: 24 63 57;
+  --ev-line-emerald-300: 24 63 57;
+  --ev-line-amber-200: 73 57 34;
+  --ev-line-amber-300: 73 57 34;
+  --ev-line-rose-200: 72 40 57;
+  --ev-line-rose-300: 72 40 57;
+  --ev-line-red-200: 72 40 57;
+  --ev-line-red-300: 72 40 57;
+  --ev-bg: #111827;
+  --ev-surface: #1b2537;
+  --ev-border: #3c4c64;
+  --ev-ink: #f1f5f9;
+  --ev-muted: #bcc9dc;
+  --ev-focus: #a5bfff;
+}
+
+@layer components {
+  .ev-primary, .ev-secondary {
+    @apply inline-flex min-h-10 max-w-full items-center justify-center gap-2 rounded-md px-3 py-2 text-center text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .ev-primary { @apply bg-blue-600 text-white hover:bg-blue-700; }
+  .ev-secondary { @apply border border-slate-300 bg-white text-slate-800 hover:bg-slate-50; }
+  .ev-form { @apply w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900; }
+  .ev-preview { @apply whitespace-pre-wrap text-sm leading-relaxed; overflow-wrap: anywhere; }
+  .ev-table { @apply min-w-0 max-w-full overflow-x-auto rounded-md border border-slate-200; }
+}
+
+main, main section, main fieldset, main aside { min-width: 0; }
+main { overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+button, summary, a, input, select, textarea { scroll-margin-block: 5rem 2rem; }
+input:not([type="checkbox"], [type="radio"]), textarea, select { min-width: 0; max-width: 100%; }
+
+[data-sidebar] { --ev-text-slate-400: 148 163 184; --ev-text-slate-500: 148 163 184; }

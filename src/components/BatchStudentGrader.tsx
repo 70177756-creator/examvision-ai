@@ -17,6 +17,7 @@ import {
 import { useExamVision } from "@/context/ExamVisionContext";
 import { combineConfirmedSegments, type OcrAnswerSegment } from "@/lib/answerMapping";
 import { postFormWithProgress } from "@/lib/scannerCore.mjs";
+import { teacherText } from "@/lib/teacherText";
 import type { Exam, GradingProgress, ScannedPageRecord, StudentSubmission } from "@/types/exam";
 
 export type BatchStudentSlotStatus =
@@ -34,10 +35,14 @@ export interface BatchStudentSlot {
   fileBytes: number;
   mimeType: string;
   sha256: string;
+  needsOcrReview?: boolean;
+  ocrConfidence?: number;
+  optionalSelections?: Record<string, string[]>;
   studentName: string;
   rollNumber: string;
   studentId: string;
   uploadProgress: number;
+  uploadRequestId?: string;
   status: BatchStudentSlotStatus;
   statusDetail: string;
   errorMessage?: string;
@@ -77,7 +82,11 @@ async function computeFileSha256(file: File): Promise<string> {
   return `${file.name}:${file.size}:${file.lastModified}`;
 }
 
-export function BatchStudentGrader({ exam }: { exam: Exam }) {
+export function BatchStudentGrader({ exam, onBusyChange, onReviewPaper }: {
+  exam: Exam;
+  onBusyChange: (busy: boolean) => void;
+  onReviewPaper: (paper: { studentName: string; rollNumber: string; pages: ScannedPageRecord[]; optionalSelections?: Record<string, string[]> }) => void;
+}) {
   const {
     currentUser,
     submissions,
@@ -93,6 +102,24 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
   const [hydrated, setHydrated] = useState(false);
   const [ocrConsent, setOcrConsent] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const uploadLock = useRef(false);
+  const gradingLock = useRef(false);
+  useEffect(() => {
+    onBusyChange(uploading || batchRunning);
+  }, [batchRunning, onBusyChange, uploading]);
+
+  const optionalGroups = new Map<string, Exam["questions"]>();
+  for (const question of exam.questions) {
+    const group = question.optionalGroup?.trim();
+    if (group) optionalGroups.set(group, [...(optionalGroups.get(group) ?? []), question]);
+  }
+  const selectionsReady = (slot: BatchStudentSlot) => Boolean(slot.runId) ||
+    [...optionalGroups].every(([group, questions]) => {
+      const picks = slot.optionalSelections?.[group] ?? [];
+      return picks.length === questions[0].optionalChoose && picks.every((id) => questions.some((q) => q.id === id));
+    });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const [replaceSlotId, setReplaceSlotId] = useState<string | null>(null);
@@ -149,11 +176,11 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
   );
 
   const uploadSingleStudentFile = useCallback(
-    async (file: File, targetSlotId: string) => {
-      const reqId = crypto.randomUUID();
+    async (file: File, targetSlotId: string, requestId: string) => {
       const form = new FormData();
       form.append("file", file);
       form.append("pageNumber", "1");
+      form.append("examId", exam.id);
 
       try {
         const response = (await postFormWithProgress(
@@ -165,7 +192,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
             });
           },
           undefined,
-          reqId,
+          requestId,
         )) as {
           ok: boolean;
           status: number;
@@ -207,96 +234,112 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
         });
       }
     },
-    [setQuota, updateSlot],
+    [exam.id, setQuota, updateSlot],
   );
 
   const handleFilesSelected = async (
     fileList: FileList | null,
     replacingSlotId?: string | null,
   ) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || !fileList.length || uploadLock.current || gradingLock.current) return;
+    uploadLock.current = true;
+    setUploading(true);
+    setUploadError("");
     const files = Array.from(fileList);
+    const knownHashes = new Set(slots.filter((slot) => slot.slotId !== replacingSlotId).map((slot) => slot.sha256));
 
-    for (let idx = 0; idx < files.length; idx++) {
-      const file = files[idx];
-      const mime = file.type.toLowerCase();
-      const extOk = /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
-      if (!ALLOWED_MIMES.has(mime) && !extOk) {
-        notify(`Unsupported format for ${file.name}. Use PDF, JPG, PNG, or WebP.`);
-        continue;
-      }
-      if (file.size === 0) {
-        notify(`${file.name} is empty.`);
-        continue;
-      }
+    try {
+      for (const file of files) {
+        const mime = file.type.toLowerCase();
+        const extOk = /\.(pdf|jpe?g|png|webp)$/i.test(file.name);
+        if (!ALLOWED_MIMES.has(mime) && !extOk) {
+          notify(`Unsupported format for ${file.name}. Use PDF, JPG, PNG, or WebP.`);
+          continue;
+        }
+        if (file.size === 0) {
+          notify(`${file.name} is empty.`);
+          continue;
+        }
 
-      const sha256 = await computeFileSha256(file);
-      const duplicateInSlots = slots.find(
-        (s) => s.sha256 === sha256 && s.slotId !== replacingSlotId,
-      );
-      const duplicateInSubmissions = submissions.find(
-        (sub) =>
-          sub.examId === exam.id &&
-          sub.scannedPages.some((p) => p.duplicateFingerprint?.sha256 === sha256),
-      );
-      if (duplicateInSlots || duplicateInSubmissions) {
-        notify(
-          `Duplicate student paper prevented: ${file.name} matches an existing upload.`,
+        const sha256 = await computeFileSha256(file);
+        const duplicateInSubmissions = submissions.find(
+          (sub) =>
+            sub.examId === exam.id &&
+            sub.scannedPages.some((p) => p.duplicateFingerprint?.sha256 === sha256),
         );
-        continue;
-      }
+        if (knownHashes.has(sha256) || duplicateInSubmissions) {
+          notify(
+            `Duplicate student paper prevented: ${file.name} matches an existing upload.`,
+          );
+          continue;
+        }
 
-      if (replacingSlotId) {
-        updateSlot(replacingSlotId, {
+        knownHashes.add(sha256);
+        if (replacingSlotId) {
+          const existing = slots.find((slot) => slot.slotId === replacingSlotId);
+          if (existing?.sha256 === sha256 && existing.pages.length) {
+            notify("This file is already saved for the submission.");
+            return;
+          }
+          const requestId = existing?.sha256 === sha256 && existing.uploadRequestId
+            ? existing.uploadRequestId : crypto.randomUUID();
+          updateSlot(replacingSlotId, {
+            fileName: file.name,
+            fileBytes: file.size,
+            mimeType: file.type || "application/octet-stream",
+            sha256,
+            uploadProgress: 0,
+            uploadRequestId: requestId,
+            status: "uploading",
+            statusDetail: "Uploading replacement...",
+            errorMessage: undefined,
+            needsOcrReview: undefined,
+            ocrConfidence: undefined,
+            pages: [],
+            answers: {},
+            runId: undefined,
+            runRevision: undefined,
+            submissionId: undefined,
+          });
+          await uploadSingleStudentFile(file, replacingSlotId, requestId);
+          setReplaceSlotId(null);
+          return;
+        }
+
+        const slotId = crypto.randomUUID();
+        const requestId = crypto.randomUUID();
+        const tempId = "TEMP-SUB-" + slotId.slice(0, 12);
+        const newSlot: BatchStudentSlot = {
+          slotId,
+          tempId,
           fileName: file.name,
           fileBytes: file.size,
           mimeType: file.type || "application/octet-stream",
           sha256,
+          studentName: "",
+          rollNumber: "",
+          studentId: "",
           uploadProgress: 0,
+          uploadRequestId: requestId,
           status: "uploading",
-          statusDetail: "Uploading replacement...",
-          errorMessage: undefined,
+          statusDetail: "Queued for private upload...",
           pages: [],
           answers: {},
-          runId: undefined,
-          runRevision: undefined,
-          submissionId: undefined,
-        });
-        await uploadSingleStudentFile(file, replacingSlotId);
-        setReplaceSlotId(null);
-        return;
+        };
+
+        setSlots((prev) => [...prev, newSlot]);
+        await uploadSingleStudentFile(file, slotId, requestId);
       }
-
-      const slotId = crypto.randomUUID();
-      const nextNum = slots.length + idx + 1;
-      const tempId = `TEMP-SUB-${String(nextNum).padStart(3, "0")}`;
-      const cleanBaseName = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-
-      const newSlot: BatchStudentSlot = {
-        slotId,
-        tempId,
-        fileName: file.name,
-        fileBytes: file.size,
-        mimeType: file.type || "application/octet-stream",
-        sha256,
-        studentName: "",
-        rollNumber: "",
-        studentId: "",
-        uploadProgress: 0,
-        status: "uploading",
-        statusDetail: "Queued for private upload...",
-        pages: [],
-        answers: {},
-      };
-      void cleanBaseName;
-
-      setSlots((prev) => [...prev, newSlot]);
-      await uploadSingleStudentFile(file, slotId);
+    } catch {
+      setUploadError("Upload interrupted. Check which papers were saved before retrying.");
+    } finally {
+      setUploading(false);
+      uploadLock.current = false;
     }
   };
 
   const gradeSingleSlot = async (slot: BatchStudentSlot) => {
-    if (!slot.pages.length) return;
+    if (!slot.pages.length || !selectionsReady(slot) || slot.needsOcrReview) return;
     if (!ocrConsent) {
       notify("Confirm Vision OCR & AI grading consent before grading student papers.");
       return;
@@ -315,6 +358,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
         });
 
         const allConfirmedSegments: OcrAnswerSegment[] = [];
+        let lowestConfidence: number | undefined;
         for (let pIdx = 0; pIdx < currentPages.length; pIdx++) {
           const pg = currentPages[pIdx];
           const ocrRes = await fetch(`/api/scan/pages/${pg.id}/ocr`, {
@@ -362,12 +406,21 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
           const blockingSegments = normalizedSegments.filter(
             (s) =>
               !s.crossedOut &&
-              (s.unreadable || s.uncertain || s.mappingStatus !== "mapped" || !s.questionId),
+              ((s.confidence ?? 1) < 0.6 || s.unreadable || s.uncertain || s.mappingStatus !== "mapped" || !s.questionId),
           );
-          if (blockingSegments.length > 0) {
-            throw new Error(
-              `Page ${pIdx + 1} has ${blockingSegments.length} unreadable, uncertain, or unmapped handwriting segment(s). Open Single-Paper Review to confirm transcription without guessing.`,
-            );
+          for (const segment of rawSegments) {
+            if (segment.crossedOut || segment.confidence == null) continue;
+            lowestConfidence = Math.min(lowestConfidence ?? 1, segment.confidence);
+          }
+          if (!rawSegments.length || blockingSegments.length > 0) {
+            updateSlot(slot.slotId, {
+              status: "failed",
+              statusDetail: "Needs teacher review",
+              errorMessage: "Check page " + (pIdx + 1) + " for unreadable writing, unclear answers or missing content.",
+              needsOcrReview: true,
+              ocrConfidence: lowestConfidence,
+            });
+            return;
           }
 
           const mappedOnly = normalizedSegments.filter(
@@ -387,9 +440,8 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                 segments: mappedOnly,
               }),
             });
-            if (putRes.ok) {
-              allConfirmedSegments.push(...mappedOnly);
-            }
+            if (!putRes.ok) throw Error("The answer mapping could not be saved. Retry to resume.");
+            allConfirmedSegments.push(...mappedOnly);
           }
           currentPages[pIdx] = { ...pg, ocrStatus: "complete" };
         }
@@ -397,6 +449,8 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
         const combined = combineConfirmedSegments(allConfirmedSegments);
         currentAnswers = {};
         for (const q of exam.questions) {
+          const group = q.optionalGroup?.trim();
+          if (group && !slot.optionalSelections?.[group]?.includes(q.id)) continue;
           const text = combined.answers[q.id] ?? "";
           const qSegs = allConfirmedSegments.filter(
             (s) => !s.crossedOut && s.questionId === q.id,
@@ -420,6 +474,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
         updateSlot(slot.slotId, {
           pages: currentPages,
           answers: currentAnswers,
+          ocrConfidence: lowestConfidence,
         });
       }
 
@@ -456,6 +511,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
             studentName: effectiveName,
             rollNumber: effectiveRoll,
             scannedPages: currentPages,
+            optionalSelections: slot.optionalSelections,
             answers: currentAnswers,
           });
 
@@ -529,42 +585,38 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
     }
   };
 
-  const handleGradeAll = async () => {
-    if (!ocrConsent) {
-      notify("Please confirm OCR & AI grading consent first.");
-      return;
-    }
+  const canGrade = (slot: BatchStudentSlot) =>
+    (slot.status === "uploaded" || slot.status === "failed") && slot.pages.length > 0 &&
+    !slot.needsOcrReview && selectionsReady(slot);
+
+  const gradeSlots = async (targets: BatchStudentSlot[]) => {
+    if (gradingLock.current || uploadLock.current || !targets.length) return;
+    gradingLock.current = true;
     setBatchRunning(true);
     try {
-      const targets = slots.filter(
-        (s) => (s.status === "uploaded" || s.status === "failed") && s.pages.length > 0,
-      );
-      for (const slot of targets) {
-        await gradeSingleSlot(slot);
-      }
+      for (const slot of targets) await gradeSingleSlot(slot);
     } finally {
+      gradingLock.current = false;
       setBatchRunning(false);
     }
   };
 
-  const readyOrFailedCount = slots.filter(
-    (s) => (s.status === "uploaded" || s.status === "failed") && s.pages.length > 0,
-  ).length;
+  const readySlots = slots.filter(canGrade);
   const completedCount = slots.filter((s) => s.status === "completed").length;
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-saas-card flex flex-col gap-4">
+    <section aria-label="Batch student papers" className="ev-card rounded-lg p-4 sm:p-5 flex flex-col gap-4">
       {/* Locked Approved Rubric Header — Never asks for Question Paper or Official Solution again */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-100">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-headline text-base font-bold text-slate-900">
-              Batch Student Paper Upload &amp; Grading
+            <h3 className="font-headline text-lg font-bold text-slate-900">
+              Student papers
             </h3>
             {exam.approval ? (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                Approved Rubric v{exam.approval.version} Locked
+                Ready for student papers
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
@@ -572,9 +624,8 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-600">
-            Upload one or multiple student answer sheets (PDF, JPG, PNG, WebP). Every student paper is evaluated automatically against{" "}
-            <strong>{exam.title}</strong> without re-uploading the question paper or official solution.
+          <p className="text-sm text-slate-600">
+            Upload clear scans or photos of student answer sheets. PDF, JPG, PNG and WebP are supported. Keep pages in reading order. Unclear writing will be flagged for teacher review.
           </p>
         </div>
 
@@ -602,12 +653,12 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
           />
           <button
             type="button"
-            disabled={batchRunning}
+            disabled={batchRunning || uploading}
             onClick={() => fileInputRef.current?.click()}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm"
           >
             <FileUp className="w-4 h-4" />
-            <span>Upload Student Papers</span>
+            <span>Upload student papers</span>
           </button>
           {completedCount > 0 && (
             <button
@@ -625,11 +676,8 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
       {exam.approval && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 border border-slate-200/80 px-3.5 py-2 text-xs text-slate-700">
           <span>
-            Reusing locked rubric <strong>v{exam.approval.version}</strong>{" "}
-            <span className="font-mono text-[11px] text-slate-500">
-              ({exam.approval.digest.slice(0, 12)})
-            </span>{" "}
-            &middot; {exam.questions.length} questions &middot; {exam.totalMarks} marks
+            Reusing the approved sources and <strong>rubric v{exam.approval.version}</strong>
+            {" · "}{exam.questions.length} questions · {exam.totalMarks} marks
           </span>
           <div className="flex flex-wrap items-center gap-3">
             {exam.approval.questionPaperDocumentId && (
@@ -656,6 +704,9 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
         </div>
       )}
 
+      {uploadError && <p role="alert" className="text-sm text-rose-800">{uploadError}</p>}
+      {uploading && <p role="status" className="text-sm text-slate-600">Uploading student papers…</p>}
+      {!slots.length && <p className="rounded-md border border-dashed border-slate-300 p-4 text-sm text-slate-600">No papers added. Upload one file per student. Include all pages in a single PDF when possible.</p>}
       {slots.length > 0 && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-indigo-50/60 border border-indigo-200/80 px-3.5 py-2.5 text-xs">
@@ -673,8 +724,8 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
 
             <button
               type="button"
-              disabled={batchRunning || readyOrFailedCount === 0 || !ocrConsent}
-              onClick={() => void handleGradeAll()}
+              disabled={batchRunning || uploading || readySlots.length === 0 || !ocrConsent}
+              onClick={() => void gradeSlots(readySlots)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm shrink-0"
             >
               {batchRunning ? (
@@ -685,7 +736,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
               <span>
                 {batchRunning
                   ? "Grading Batch..."
-                  : `Grade All Ready Papers (${readyOrFailedCount})`}
+                  : `Grade All Ready Papers (${readySlots.length})`}
               </span>
             </button>
           </div>
@@ -707,15 +758,16 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <FileText className="w-4 h-4 text-blue-600 shrink-0" />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
+                        <p className="text-sm font-semibold text-slate-900">
                           {slot.fileName}{" "}
                           <span className="font-mono text-xs font-normal text-slate-500">
                             ({Math.max(1, Math.ceil(slot.fileBytes / 1024))} KB ·{" "}
-                            {slot.pages.length || "?"} page
-                            {slot.pages.length === 1 ? "" : "s"} · ID {slot.tempId})
+                            {slot.pages.length} saved page
+                            {slot.pages.length === 1 ? "" : "s"})
                           </span>
                         </p>
-                        <p className="text-xs text-slate-600">{slot.statusDetail}</p>
+                        <p className="text-xs text-slate-600" role="status">{slot.statusDetail}</p>
+                        {slot.ocrConfidence != null && <p className="text-xs text-slate-600">Lowest OCR confidence {Math.round(slot.ocrConfidence * 100)}%</p>}
                       </div>
                     </div>
 
@@ -739,12 +791,22 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                           <span>Review in Queue</span>
                         </button>
                       )}
-                      {(slot.status === "uploaded" || slot.status === "failed") &&
-                        slot.pages.length > 0 && (
+                      {slot.needsOcrReview && (
+                        <button type="button" className="ev-secondary" disabled={uploading || batchRunning}
+                          onClick={() => onReviewPaper({
+                            pages: slot.pages,
+                            studentName: slot.studentName,
+                            rollNumber: slot.rollNumber || slot.studentId,
+                            optionalSelections: slot.optionalSelections,
+                          })}>
+                          Review handwriting
+                        </button>
+                      )}
+                      {canGrade(slot) && (
                           <button
                             type="button"
-                            disabled={batchRunning || !ocrConsent}
-                            onClick={() => void gradeSingleSlot(slot)}
+                            disabled={batchRunning || uploading || !ocrConsent}
+                            onClick={() => void gradeSlots([slot])}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold"
                           >
                             {slot.status === "failed" ? (
@@ -760,7 +822,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                       {!lockedBeforeGrade && !slot.runId && (
                         <button
                           type="button"
-                          disabled={batchRunning}
+                          disabled={batchRunning || uploading}
                           onClick={() => {
                             setReplaceSlotId(slot.slotId);
                             replaceInputRef.current?.click();
@@ -776,7 +838,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                         slot.status !== "uploading" && (
                           <button
                             type="button"
-                            disabled={batchRunning}
+                            disabled={batchRunning || uploading}
                             onClick={() =>
                               setSlots((prev) =>
                                 prev.filter((x) => x.slotId !== slot.slotId),
@@ -805,10 +867,32 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                       className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5 flex items-center gap-1.5"
                     >
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>{slot.errorMessage}</span>
+                      <span>{teacherText(slot.errorMessage) || "Review this submission before continuing."}</span>
                     </p>
                   )}
 
+                  {!slot.runId && [...optionalGroups].map(([group, questions]) => {
+                    const selected = slot.optionalSelections?.[group] ?? [];
+                    const count = questions[0].optionalChoose ?? 0;
+                    return (
+                      <fieldset className="rounded-md border border-slate-200 p-3 text-sm" key={group} disabled={lockedBeforeGrade || batchRunning}>
+                        <legend className="px-1 font-semibold">{group} · Choose {count}</legend>
+                        <div className="flex flex-wrap gap-3">
+                          {questions.map((question) => (
+                            <label className="flex items-center gap-1.5" key={question.id}>
+                              <input type="checkbox" checked={selected.includes(question.id)}
+                                disabled={!selected.includes(question.id) && selected.length >= count}
+                                onChange={(event) => updateSlot(slot.slotId, { answers: {}, optionalSelections: {
+                                  ...slot.optionalSelections,
+                                  [group]: event.target.checked ? [...selected, question.id] : selected.filter((id) => id !== question.id),
+                                } })} />
+                              Question {Array.isArray(question.sourceNumber) ? question.sourceNumber.filter(Boolean).join(" ") : question.number}
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                    );
+                  })}
                   {/* Optional Student Identity Inputs */}
                   {slot.status !== "completed" && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -819,7 +903,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                         onChange={(e) =>
                           updateSlot(slot.slotId, { studentName: e.target.value })
                         }
-                        placeholder={`Student name (optional · default ${slot.tempId})`}
+                        placeholder="Student name (optional)" aria-label="Student name"
                         className="px-2.5 py-1.5 rounded border border-slate-200 text-xs"
                       />
                       <input
@@ -829,7 +913,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                         onChange={(e) =>
                           updateSlot(slot.slotId, { rollNumber: e.target.value })
                         }
-                        placeholder="Roll number (optional)"
+                        placeholder="Roll number (optional)" aria-label="Roll number"
                         className="px-2.5 py-1.5 rounded border border-slate-200 text-xs"
                       />
                       <input
@@ -839,7 +923,7 @@ export function BatchStudentGrader({ exam }: { exam: Exam }) {
                         onChange={(e) =>
                           updateSlot(slot.slotId, { studentId: e.target.value })
                         }
-                        placeholder={`Student ID (optional · fallback ${slot.tempId})`}
+                        placeholder="Student ID (optional)" aria-label="Student ID"
                         className="px-2.5 py-1.5 rounded border border-slate-200 text-xs"
                       />
                     </div>

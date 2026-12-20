@@ -16,8 +16,8 @@ test("Exam preparation pipeline maps pending, processing, failure+retry, waiting
 
   const extracting = buildExamPrepPipeline({
     step: 4,
-    busy: true,
-    message: "Reading paper page 2",
+    operation: "extract",
+    message: "Reading solution page 1",
     draft: {
       examDraftId: "d1",
       revision: 2,
@@ -26,7 +26,7 @@ test("Exam preparation pipeline maps pending, processing, failure+retry, waiting
       complete: false,
       pages: [
         { id: "p1", role: "paper", page: 1, state: "done" },
-        { id: "p2", role: "paper", page: 2, state: "running" },
+        { id: "p2", role: "solution", page: 1, state: "running" },
       ],
     },
   });
@@ -45,7 +45,7 @@ test("Exam preparation pipeline maps pending, processing, failure+retry, waiting
       complete: false,
       pages: [
         { id: "p1", role: "paper", page: 1, state: "done" },
-        { id: "p2", role: "paper", page: 2, state: "failed" },
+        { id: "p2", role: "solution", page: 1, state: "failed", attempts: 1 },
       ],
     },
   });
@@ -54,7 +54,7 @@ test("Exam preparation pipeline maps pending, processing, failure+retry, waiting
   assert.equal(failedExtract[1].action?.kind, "retry_extract");
 
   const waitingRubric = buildExamPrepPipeline({
-    step: 5,
+    step: 4,
     draft: {
       examDraftId: "d1",
       revision: 4,
@@ -66,10 +66,10 @@ test("Exam preparation pipeline maps pending, processing, failure+retry, waiting
     },
   });
   assert.equal(waitingRubric[2].status, "waiting_teacher");
-  assert.equal(waitingRubric[2].action?.label, "Approve Rubric");
+  assert.equal(waitingRubric[2].action?.label, "Review rubric");
 });
 
-test("Scanner pipeline tracks duplicate warning, OCR uncertainty, upload failure, and active grading progress", () => {
+test("Scanner pipeline requires page confirmation and resolved OCR mappings and reports upload failures", () => {
   const dup = buildScannerPipeline({
     exam: {
       id: "e1",
@@ -100,11 +100,13 @@ test("Scanner pipeline tracks duplicate warning, OCR uncertainty, upload failure
     ],
     pagesConfirmed: false,
     ocrBusy: false,
+    unresolved: 1,
     gradingBusy: false,
   });
   assert.equal(dup[0].status, "waiting_teacher");
-  assert.ok(dup[0].statusText.includes("Duplicate"));
+  assert.equal(dup[0].statusText, "Confirm page order");
   assert.equal(dup[1].status, "waiting_teacher");
+  assert.equal(dup[1].action?.kind, "review_ocr");
   assert.equal(dup[2].status, "completed");
 
   const uploadFail = buildScannerPipeline({
@@ -115,7 +117,7 @@ test("Scanner pipeline tracks duplicate warning, OCR uncertainty, upload failure
     gradingBusy: false,
   });
   assert.equal(uploadFail[0].status, "failed");
-  assert.equal(uploadFail[0].action?.kind, "upload_papers");
+  assert.equal(uploadFail[0].statusText, "Upload timed out");
 });
 
 test("Grading run & review pipelines preserve partial progress on timeout and block Final Results until teacher approval", () => {
@@ -135,7 +137,7 @@ test("Grading run & review pipelines preserve partial progress on timeout and bl
     },
   });
   assert.equal(timeoutRun[3].status, "failed");
-  assert.deepEqual(timeoutRun[3].progress, { current: 1, total: 2, unit: "Qs" });
+  assert.deepEqual(timeoutRun[3].progress, { current: 1, total: 2, unit: "questions" });
   assert.equal(timeoutRun[3].action?.kind, "resume_grading");
 
   const pendingReview = buildReviewPipeline({
@@ -182,12 +184,13 @@ test("Grading run & review pipelines preserve partial progress on timeout and bl
 test("GradingPipeline supports mobile vertical timeline, desktop horizontal flow, accessibility, and prefers-reduced-motion", () => {
   const component = readFileSync("src/components/GradingPipeline.tsx", "utf8");
   const css = readFileSync("src/app/globals.css", "utf8");
-  assert.ok(component.includes("flex-col lg:flex-row"));
+  assert.ok(component.includes('<ol className="ev-stages">'));
   assert.ok(component.includes("aria-current"));
   assert.ok(component.includes('aria-live="polite"'));
-  assert.ok(component.includes("ev-particle-x"));
-  assert.ok(component.includes("ev-particle-y"));
+  assert.ok(component.includes("data-status={stage.status}"));
   assert.ok(css.includes("prefers-reduced-motion: reduce"));
-  assert.ok(css.includes(".ev-particle-x"));
+  assert.ok(css.includes("@container"));
+  assert.ok(css.includes('[data-status="processing"]::before'));
+  assert.ok(css.includes("stage-flow"));
   assert.ok(css.includes(".ev-pipeline-active"));
 });

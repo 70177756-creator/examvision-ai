@@ -1,5 +1,7 @@
 "use client";
 
+import { ThemeControl } from "@/components/ui/ThemeControl";
+
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -359,6 +361,7 @@ export function AuthScreen() {
 
   return (
     <div className="min-h-screen grid lg:grid-cols-2 bg-light-surface">
+      <div className="absolute right-4 top-4 z-10"><ThemeControl /></div>
       {/* Left Brand Panel */}
       <aside className="hidden lg:flex flex-col justify-between bg-sidebar text-on-sidebar p-12">
         <div className="flex items-center gap-3">

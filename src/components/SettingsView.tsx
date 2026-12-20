@@ -51,7 +51,7 @@ export function SettingsView() {
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Email Address
               </p>
-              <p className="text-sm font-medium text-slate-900 mt-1 truncate">
+              <p className="text-sm font-medium text-slate-900 mt-1">
                 {currentUser?.email || "—"}
               </p>
             </div>

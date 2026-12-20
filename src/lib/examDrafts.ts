@@ -23,7 +23,7 @@ import { extractReference } from "./referenceExtraction";
 import { referencePdf } from "./referencePdf";
 import { limit, positive, RequestError } from "./security";
 import { pagesLimit, validateUpload } from "./uploads";
-import { validateRubric } from "./rubricValidation";
+import { getRubricReadiness, validateRubric } from "./rubricValidation";
 
 const ref = { id: z.uuid(), revision: z.int().nonnegative() };
 const command = z.discriminatedUnion("action", [
@@ -88,7 +88,8 @@ async function load(owner: string, id: string) {
 }
 type Row = typeof drafts.$inferSelect;
 function view(row: Row) {
-  return assembleDraft(row.id, row.revision, row.data);
+  const draft = assembleDraft(row.id, row.revision, row.data);
+  return { ...draft, updatedAt: row.updatedAt.toISOString(), readiness: getRubricReadiness(draft) };
 }
 export async function readDrafts(owner: string, id: string | null) {
   if (id !== null) {

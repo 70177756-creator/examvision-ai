@@ -1,5 +1,7 @@
 "use client";
 
+import { Modal } from "@/components/ui/Primitives";
+
 import { GradingPanel, useGrading } from "./GradingProgress";
 import { GradingPipeline } from "./GradingPipeline";
 import { BatchStudentGrader } from "./BatchStudentGrader";
@@ -73,7 +75,11 @@ export function LiveScannerView() {
     notify,
   } = useExamVision();
 
-  const currentExam = exams.find((e) => e.id === selectedScannerExamId) || exams[0];
+  const approvedExams = exams.filter((exam) => exam.approval);
+  const currentExam = exams.find((e) => e.id === selectedScannerExamId) || approvedExams[0] || exams[0];
+  const [batchBusy, setBatchBusy] = useState(false);
+  const examChangeBlocked = batchBusy;
+
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const analysisCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1289,6 +1295,37 @@ export function LiveScannerView() {
 
   return (
     <div className="flex flex-col gap-5">
+      <section className="ev-card rounded-lg p-4 sm:p-5 grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] sm:items-center">
+        <div>
+          <h2 className="font-headline text-lg font-bold">Choose an examination</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            {approvedExams.length ? "Select an approved exam for batch grading. Its source documents and rubric are reused automatically."
+              : "Approve an imported marking scheme to enable batch upload. Saved manual exams remain available below."}
+          </p>
+        </div>
+        <label className="grid gap-1 text-sm font-semibold">
+          Examination
+          <select className="ev-form" aria-label="Examination" value={currentExam?.id || ""}
+            disabled={examChangeBlocked || scannedPages.length > 0 || isScanningFile || cameraActive ||
+              !!cameraCaptureFailure || uploadFailures.length > 0 || isGrading}
+            onChange={(event) => {
+              setSelectedScannerExamId(event.target.value);
+              setOptionalSelections({});
+              setAnswerDrafts({});
+            }}>
+            {approvedExams.length > 0 && (
+              <optgroup label="Approved exams">
+                {approvedExams.map((exam) => <option value={exam.id} key={exam.id}>{exam.title} · Rubric v{exam.approval?.version}</option>)}
+              </optgroup>
+            )}
+            {exams.some((exam) => !exam.approval) && (
+              <optgroup label="Manual exams">
+                {exams.filter((exam) => !exam.approval).map((exam) => <option value={exam.id} key={exam.id}>{exam.title}</option>)}
+              </optgroup>
+            )}
+          </select>
+        </label>
+      </section>
       <GradingPipeline
         disabled={grading.busy || saving || isScanningFile}
         title="Scan & Grade Pipeline"
@@ -1323,7 +1360,24 @@ export function LiveScannerView() {
             void grading.run({runId: grading.progress.runId, mode:"status"});
         }}
       />
-      {currentExam && <BatchStudentGrader exam={currentExam} />}
+      {currentExam?.approval && (
+        <BatchStudentGrader key={currentExam.id} exam={currentExam} onBusyChange={setBatchBusy}
+          onReviewPaper={(paper) => {
+            if (scannedPages.length || cameraActive || isScanningFile || isGrading ||
+                cameraCaptureFailure || uploadFailures.length || Object.keys(answerDrafts).length) {
+              notify("Finish or clear the open single-paper scan before reviewing a batch paper.");
+              return;
+            }
+            setStudentName(paper.studentName);
+            setRollNumber(paper.rollNumber);
+            setOptionalSelections(paper.optionalSelections ?? {});
+            setScannedPages(paper.pages);
+            setRestoredPages(paper.pages);
+            setPagesConfirmed(false);
+            document.getElementById("scan-answer-review")?.focus();
+          }} />
+      )}
+      <h2 className="font-headline text-lg font-bold">Scan or review one paper</h2>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       {/* Left 7 Cols: Camera Viewfinder + Photo/PDF Upload */}
       <section className="min-w-0 lg:col-span-7 flex flex-col gap-4">
@@ -1745,12 +1799,7 @@ export function LiveScannerView() {
             const page = scannedPages.find((p) => p.id === cropEditor.pageId);
             if (!page) return null;
             return (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Correct scanned page"
-              >
+              <Modal label="Correct scanned page" onDismiss={() => setCropEditor(null)} className="!max-w-4xl">
                 <div className="max-h-[95vh] w-full max-w-4xl overflow-auto rounded-lg bg-white p-4">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="font-semibold">Correct page {page.pageNumber}</h3>
@@ -1759,8 +1808,8 @@ export function LiveScannerView() {
                     </button>
                   </div>
                   <p className="mb-2 text-xs">
-                    Rotation to apply {cropEditor.rotation}?. Click four page corners clockwise from
-                    top-left. The suggested boundary is only a guide; crop is applied only when you save.
+                    Rotation to apply {cropEditor.rotation}°. Click four page corners clockwise from
+                    the top-left. Save to apply the crop.
                   </p>
                   <div className="relative inline-block max-h-[55vh] max-w-full">
                     <img
@@ -1917,7 +1966,7 @@ export function LiveScannerView() {
                     </button>
                   </div>
                 </div>
-              </div>
+              </Modal>
             );
           })()}
         {answerSegments.length > 0 && (
@@ -1962,7 +2011,7 @@ export function LiveScannerView() {
                     </span>
                     <span className="font-semibold text-amber-700">
                       {s.mappingStatus}
-                      {s.uncertain ? " · uncertain" : ""}
+                      {s.uncertain ? " · Needs teacher review" : ""}
                     </span>
                   </div>
                   <details className="mb-1 text-xs">
@@ -2068,37 +2117,8 @@ export function LiveScannerView() {
             Student Details &amp; Answers
           </h3>
           <p className="text-xs text-light-on-surface-variant">
-            Choose the exam, enter the student&apos;s name and roll number, and review the extracted
-            answers before grading.
+            Enter the student&apos;s name and roll number, and check the extracted answers before grading.
           </p>
-        </div>
-
-        <div className="flex flex-col gap-1">
-          <label className="text-xs font-semibold text-light-on-surface-variant">Exam</label>
-          <select
-            value={currentExam?.id || ""}
-            disabled={
-              scannedPages.length > 0 ||
-              isScanningFile ||
-              cameraActive ||
-              !!cameraCaptureFailure ||
-              uploadFailures.length > 0 ||
-              isGrading
-            }
-            onChange={(e) => {
-              setSelectedScannerExamId(e.target.value);
-              setOptionalSelections({});
-              setAnswerDrafts({});
-            }}
-            className="px-3 py-2 rounded border border-light-outline-variant text-sm font-semibold bg-light-surface-container-low"
-          >
-            {exams.map((ex) => (
-              <option key={ex.id} value={ex.id}>
-                {ex.title} ({ex.totalMarks} marks){" "}
-                {ex.approval ? "? Approved v" + ex.approval.version : "? Manual exam"}
-              </option>
-            ))}
-          </select>
         </div>
 
         <div className="grid grid-cols-2 gap-3">

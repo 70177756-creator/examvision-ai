@@ -1,5 +1,7 @@
 "use client";
 
+import { Modal } from "@/components/ui/Primitives";
+
 import React, { useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -187,12 +189,7 @@ export function UserGuideModal() {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="user-guide-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
-    >
+    <Modal label="ExamVision user guide" onDismiss={handleClose} className="!max-w-2xl">
       <div
         ref={cardRef}
         className="bg-white rounded-lg border border-light-outline-variant shadow-2xl max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]"
@@ -312,6 +309,6 @@ export function UserGuideModal() {
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

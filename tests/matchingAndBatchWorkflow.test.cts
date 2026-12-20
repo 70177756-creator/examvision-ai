@@ -1592,7 +1592,10 @@ if (process.env.EXAMVISION_TEST_CHROME) {
                 instructions: [],
                 warnings: [],
                 unreadable: false,
-                items: EV001_PAPER_ITEMS,
+                items: EV001_PAPER_ITEMS.map((q, index) => index === 0 ? {
+                  ...q,
+                  questionText: q.questionText + "\\n\\tCheck the source.",
+                } : q),
               }),
             ),
           },
@@ -1605,7 +1608,7 @@ if (process.env.EXAMVISION_TEST_CHROME) {
             extracted: parsePage(
               "solution",
               JSON.stringify({
-                instructions: [],
+                instructions: ["Transcribe ONE exam document page into strict JSON"],
                 warnings: [],
                 unreadable: false,
                 items: EV001_SOLUTION_ITEMS_8,
@@ -1626,7 +1629,7 @@ if (process.env.EXAMVISION_TEST_CHROME) {
           import { LiveScannerView } from "./src/components/LiveScannerView";
           import { ReviewQueueView } from "./src/components/ReviewQueueView";
           function Harness() {
-            const { activeSection, setActiveSection } = useExamVision();
+            const { activeSection, setActiveSection, refreshState } = useExamVision();
             return (
               <div>
                 <nav>
@@ -1634,7 +1637,7 @@ if (process.env.EXAMVISION_TEST_CHROME) {
                   <button onClick={() => setActiveSection("live-scanner")}>NavScanner</button>
                   <button onClick={() => setActiveSection("grading-review")}>NavReview</button>
                 </nav>
-                <section id="draft-host"><ExamDraftView onClose={() => {}} onScan={async () => {}} /></section>
+                <section id="draft-host"><ExamDraftView onClose={() => {}} onScan={async () => {}} onApproved={refreshState} /></section>
                 {activeSection === "create-exam" && <ExamManagerView />}
                 {activeSection === "live-scanner" && <LiveScannerView />}
                 {activeSection === "grading-review" && <ReviewQueueView />}
@@ -1662,6 +1665,8 @@ if (process.env.EXAMVISION_TEST_CHROME) {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       page.setDefaultTimeout(10000);
       const pageErrors = [];
+      const scanPosts = [];
+      let gradePosts = 0;
       page.on("pageerror", (e) => pageErrors.push(e.message));
       page.on("dialog", (d) => d.accept());
 
@@ -1680,6 +1685,14 @@ if (process.env.EXAMVISION_TEST_CHROME) {
             contentType: "application/javascript",
             body: bundle,
           });
+        }
+        if (u.pathname === "/api/scan" && req.method() === "POST") {
+          const form = await new Response(req.postDataBuffer(), { headers: req.headers() }).formData();
+          scanPosts.push({ exam: form.get("examId"), type: form.get("file").type });
+        }
+        if (u.pathname === "/api/grade" && req.method() === "POST") gradePosts++;
+        if (/^\/api\/scan\/pages\/[^/]+\/ocr$/.test(u.pathname)) {
+          return route.fulfill({ json: { ocr: { segments: [{ confidence: 0.32, uncertain: true }] } } });
         }
         const routes = {
           "/api/state": stateRoute,
@@ -1711,22 +1724,35 @@ if (process.env.EXAMVISION_TEST_CHROME) {
       await draftHost.locator("select").first().selectOption(browserDraftId);
 
       // Verify 5 of 5 questions ready & match table rendered automatically!
-      await draftHost.getByText(/5 of 5 questions ready/).waitFor();
+      await draftHost.getByRole("status").filter({ hasText: /5 of 5 questions ready/ }).last().waitFor();
       await draftHost.getByRole("columnheader", { name: "Matched solution" }).waitFor();
       assert.equal(
-        await draftHost.getByText("Matched and complete", { exact: true }).count(),
+        await draftHost.getByRole("table").getByText("Matched and complete", { exact: true }).count(),
         5,
       );
 
+      assert.equal(await draftHost.getByRole("region", { name: "MCQ preview" }).count(), 1);
+      assert.match(await draftHost.locator("#rubric-question-text").inputValue(), /\n {4}Check the source\./);
+      await draftHost.getByText("Extracted text preview", { exact: true }).last().click();
+      assert.doesNotMatch(await draftHost.innerText(), /Transcribe ONE exam document page/);
+      assert.equal(await draftHost.getByText("Technical details", { exact: true }).count(), 0);
+      assert.equal(await draftHost.getByRole("navigation", { name: "Questions" }).getByText("Matched and complete", { exact: true }).count(), 5);
+
       // Re-run automatic matching button works in browser
       await draftHost.getByRole("button", { name: "Re-run automatic matching" }).click();
-      await draftHost.getByText(/5 of 5 questions ready/).waitFor();
+      await draftHost.getByRole("status").filter({ hasText: /5 of 5 questions ready/ }).last().waitFor();
+      await draftHost.getByText(/^Saved \d/).waitFor();
+      await page.reload();
+      await draftHost.locator("select").first().selectOption(browserDraftId);
+      await draftHost.getByText(/^Saved \d/).waitFor();
+      assert.equal(await draftHost.getByText("Unsaved changes", { exact: true }).count(), 0);
 
       // Confirm source review, save & validate, and approve examination
       await draftHost.getByLabel(/I checked all source/).check();
       await draftHost.getByRole("button", { name: "Save and validate marking scheme" }).click();
-      await draftHost.getByRole("button", { name: "Approve examination" }).click();
-      await draftHost.getByText(/Locked Approved Rubric Version 1/).waitFor();
+      await draftHost.getByRole("button", { name: "Approve examination", exact: true }).click();
+      await page.getByRole("button", { name: "Confirm approval", exact: true }).click();
+      await draftHost.getByText(/Approved rubric version 1/).waitFor();
       await draftHost.getByRole("button", { name: "Upload student papers" }).waitFor();
 
       // Verify Exam Dashboard in ExamManagerView shows hidden unapproved grades & approved metrics
@@ -1736,7 +1762,32 @@ if (process.env.EXAMVISION_TEST_CHROME) {
 
       // Verify BatchStudentGrader in LiveScannerView
       await page.getByRole("button", { name: "NavScanner" }).click();
-      await page.getByText("Batch Student Paper Upload & Grading").waitFor();
+      const batch = page.getByRole("region", { name: "Batch student papers" });
+      await batch.getByRole("button", { name: "Upload student papers", exact: true }).waitFor();
+      const approvedExamSelect = page.getByRole("combobox", { name: "Examination", exact: true });
+      await approvedExamSelect.selectOption({ label: "Browser EV-001 Exam · Rubric v1" });
+      const approvedExamId = await approvedExamSelect.inputValue();
+      const png = await sharp({
+        create: { width: 360, height: 480, channels: 3, background: "white" },
+      }).png().toBuffer();
+      const chooseFiles = page.waitForEvent("filechooser");
+      await batch.getByRole("button", { name: "Upload student papers", exact: true }).click();
+      await (await chooseFiles).setFiles([
+        { name: "browser-synthetic.pdf", mimeType: "application/pdf", buffer: Buffer.from(studentAnswerPdfBytes) },
+        { name: "browser-synthetic.png", mimeType: "image/png", buffer: png },
+      ]);
+      await page.getByText(/browser-synthetic.png/).first().waitFor();
+      await page.getByText(/1 saved page/).last().waitFor();
+      assert.deepEqual(scanPosts, [
+        { exam: approvedExamId, type: "application/pdf" },
+        { exam: approvedExamId, type: "image/png" },
+      ]);
+      await page.getByRole("checkbox", { name: /I confirm visible personal headers/ }).check();
+      await page.getByRole("button", { name: "Grade Paper", exact: true }).first().click();
+      await page.getByText("Lowest OCR confidence 32%").waitFor();
+      await page.getByRole("button", { name: "Review handwriting" }).waitFor();
+      assert.equal(gradePosts, 0);
+
 
       // Verify ReviewQueueView hides unapproved final grades and shows Audit Trail on approved/overridden papers
       await page.getByRole("button", { name: "NavReview" }).click();

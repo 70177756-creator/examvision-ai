@@ -5,17 +5,26 @@ import {
   checkedFiles,
   defaultLimits,
 } from "./ReferencePicker";
+import { SourcePageCard } from "@/components/ui/SourcePageCard";
 import { RubricEditor } from "./RubricEditor";
 import { GradingPipeline } from "./GradingPipeline";
 import { buildExamPrepPipeline } from "@/lib/pipelineState";
 import type { DraftView } from "@/lib/draftMatching";
+
+const draftStatus = {
+  draft: "Draft",
+  needs_review: "Needs teacher review",
+  ready_for_approval: "Ready for approval",
+  approved: "Ready for student papers",
+  archived: "Archived",
+} as const;
 
 const steps = [
   "Examination details",
   "Question paper",
   "Official solution",
   "Extracting documents",
-  "Review extracted questions",
+  "Verify questions and marking scheme",
 ];
 const button =
   "rounded bg-light-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50";
@@ -58,12 +67,14 @@ export function ExamDraftView({
   onClose,
   onApproved,
   onScan,
+  technical,
 }: {
   initialFiles?: File[];
   resumeKey?: string;
   onClose: () => void;
   onApproved?: () => Promise<void>;
   onScan?: (id: string) => Promise<void>;
+  technical?: boolean;
 }) {
   const [list, setList] = useState<
     {
@@ -71,7 +82,7 @@ export function ExamDraftView({
       title: string;
       updatedAt: string;
       version?: number;
-      lifecycle?: string;
+      lifecycle?: keyof typeof draftStatus;
     }[]
   >([]);
   const [draft, setDraft] = useState<DraftView>();
@@ -497,7 +508,7 @@ export function ExamDraftView({
         <p>
           <strong>{draft.details.title}</strong> &middot;{" "}
           {draft.details.subject} / {draft.details.className} &middot;{" "}
-          {draft.lifecycle?.replaceAll("_", " ")}
+          {draftStatus[draft.lifecycle ?? "draft"]}
         </p>
       )}
       {step === 1 && !loading && (
@@ -537,7 +548,7 @@ export function ExamDraftView({
                 <option value="">Select draft</option>
                 {list.map((d) => (
                   <option value={d.id} key={d.id}>
-                    {d.title} v{d.version ?? 1} ({d.lifecycle ?? "draft"}) /{" "}
+                    {d.title} v{d.version ?? 1} ({draftStatus[d.lifecycle ?? "draft"]}) /{" "}
                     {new Date(d.updatedAt).toLocaleString()}
                   </option>
                 ))}
@@ -897,83 +908,16 @@ export function ExamDraftView({
           </p>
         )}
       </div>
-      {pages.length > 0 && step >= 4 && (
+      {draft && pages.length > 0 && step === 4 && (
         <section className={panel}>
           <h3 className="font-semibold">Source pages</h3>
-          {pages.map((p) => (
-            <div key={p.id}>
-              <strong>
-                {p.role} {p.page}
-              </strong>{" "}
-              &middot; {p.state} {p.method}{" "}
-              {p.fileId && (
-                <a
-                  className="underline text-light-primary"
-                  href={"/api/files/" + p.fileId}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Original file (page {p.filePage})
-                </a>
-              )}
-              {p.extracted && step === 4 && (
-                <details>
-                  <summary>Saved extraction</summary>
-                  {p.extracted.items.map((item, i) => (
-                    <p dir="auto" key={i}>
-                      {item.questionNumber} {item.subQuestionNumber} &middot;{" "}
-                      {"questionText" in item
-                        ? item.questionText
-                        : item.officialAnswer}
-                    </p>
-                  ))}
-                  {p.extracted.unreadable && <p>Unreadable page</p>}
-                  {p.extracted.warnings.map((warning, i) => (
-                    <p key={i}>{warning}</p>
-                  ))}
-                </details>
-              )}
-              {p.typed && (
-                <details>
-                  <summary>Typed source</summary>
-                  <p dir="auto" className="whitespace-pre-wrap">
-                    {p.typed}
-                  </p>
-                </details>
-              )}
-              {p.extracted?.instructions.map((line, i) => (
-                <p key={i} dir="auto">
-                  {line}
-                </p>
-              ))}
-              {step === 4 && p.state === "failed" && (
-                <p className="text-red-700">
-                  {p.reason}{" "}
-                  {p.attempts < 3 ? (
-                    <button
-                      className="underline"
-                      disabled={busy}
-                      onClick={() => void run(() => processPages(draft!, p.id))}
-                    >
-                      Retry page
-                    </button>
-                  ) : (
-                    "Retry limit reached. Start a new draft with a clearer page."
-                  )}
-                </p>
-              )}
-            </div>
-          ))}
+          <div className="grid gap-3 lg:grid-cols-2">
+            {pages.map((page) => (
+              <SourcePageCard key={page.id} page={page} technical={technical}
+                busy={busy} retry={() => void run(() => processPages(draft, page.id))} />
+            ))}
+          </div>
         </section>
-      )}
-      {draft?.approvedExamId && draft.lifecycle === "approved" && onScan && (
-        <button
-          className={button}
-          disabled={busy}
-          onClick={() => void run(() => onScan(draft.approvedExamId!))}
-        >
-          Scan papers for this approved examination
-        </button>
       )}
       {draft && step === 5 && (
         <RubricEditor
@@ -993,6 +937,7 @@ export function ExamDraftView({
           dirty={setDirty}
           back={() => setStep(4)}
           onScan={onScan}
+          technical={technical}
         />
       )}
     </div>

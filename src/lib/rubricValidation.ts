@@ -1,4 +1,4 @@
-import type { DraftView } from "./draftMatching";
+import { generateDraftRubric, type DraftView } from "./draftMatching";
 import type { RubricEdit } from "./draftContracts";
 
 export type RubricIssue = {
@@ -200,4 +200,29 @@ export function validateRubric(
         " marks.",
     });
   return issues;
+}
+
+export type RubricReadiness = {
+  ready: number;
+  total: number;
+  readyIds: string[];
+  canApprove: boolean;
+};
+
+/** Readiness measures saved question content. Approval also requires teacher acknowledgements. */
+export function getRubricReadiness(draft: DraftView): RubricReadiness {
+  const saved = draft.rubric ?? generateDraftRubric(draft).rubric;
+  const issues = validateRubric(draft, saved);
+  const incomplete = new Set(issues.filter((issue) => issue.code !== "review").map((issue) => issue.questionId));
+  const readyIds = saved.filter((question) => !incomplete.has(question.questionId)).map((question) => question.questionId);
+  return {
+    ready: readyIds.length,
+    total: saved.length || draft.questions.length,
+    readyIds,
+    canApprove: !!draft.rubric && issues.length === 0 && draft.lifecycle === "ready_for_approval",
+  };
+}
+
+export function readinessLabel(readiness: Pick<RubricReadiness, "ready" | "total">) {
+  return readiness.ready + " of " + readiness.total + " questions ready";
 }
