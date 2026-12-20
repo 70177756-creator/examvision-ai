@@ -614,6 +614,58 @@ if (live) {
     assert.equal(blobFiles.size, before);
   });
 
+  test("summary-only solution page preserves its total without inventing criteria or dispatching AI", async (t) => {
+    const previous = global.fetch;
+    let calls = 0;
+    t.after(() => {
+      global.fetch = previous;
+    });
+    global.fetch = async () => {
+      calls++;
+      throw Error("Unexpected call");
+    };
+    async function source(extra = "", repeat = true) {
+      const document = await PDFDocument.create();
+      for (const n of [1, 2]) {
+        const p = document.addPage([400, 400]);
+        p.drawText(
+          (repeat || n === 1 ? "Assessment" : "Different") + " - Page " + n,
+          { x: 15, y: 360 },
+        );
+        p.drawText(n === 1 ? "1. The official answer" : "Total: 12.", {
+          x: 15,
+          y: 300,
+        });
+        if (n === 2 && extra) p.drawText(extra, { x: 15, y: 240 });
+      }
+      return Buffer.from(await document.save());
+    }
+    const bytes = await source();
+    const page = {
+      role: "solution",
+      page: 2,
+      filePage: 2,
+      mime: "application/pdf",
+      state: "pending",
+      attempts: 1,
+      id: crypto.randomUUID(),
+    };
+    const result = await extractReference(page, bytes, Date.now() + 30000);
+    assert.equal(result.state, "done");
+    assert.equal(result.totalTokens, 0);
+    assert.deepEqual(result.extracted.instructions, ["Total: 12."]);
+    assert.equal(result.extracted.items.length, 0);
+    assert.equal(calls, 0);
+    assert.equal(
+      (await referencePdf(await source("Q2. Another answer"), 2)).printedTotal,
+      undefined,
+    );
+    assert.equal(
+      (await referencePdf(await source("", false), 2)).printedTotal,
+      undefined,
+    );
+  });
+
   test("ordinary file attachments stay blocked", async () => {
     const doc = await PDFDocument.create();
     doc.addPage();
@@ -649,6 +701,7 @@ if (live) {
         for (let i = 1; i <= count; i++) {
           const source = await referencePdf(bytes, i);
           assert.ok(source.text?.length > 0);
+          if (role === "solution" && i === 2) assert.ok(source.printedTotal);
           const rendered = await referencePdf(bytes, i, true);
           assert.equal((await sharp(rendered.image).metadata()).format, "jpeg");
         }

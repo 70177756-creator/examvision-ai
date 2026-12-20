@@ -24,6 +24,18 @@ export async function extractReference(
     image: Uint8Array | undefined;
   if (bytes && page.mime === "application/pdf") {
     const rendered = await referencePdf(bytes, page.filePage);
+    if (page.role === "solution" && rendered.printedTotal) {
+      // No answer or criterion is inferred. Preserve this as source context
+      // only, separate from the marks the teacher must verify.
+      const extracted = parsePage("solution", JSON.stringify({
+        items: [], instructions: [rendered.printedTotal], unreadable: false,
+        warnings: ["Summary only. Verify the printed total against the marking scheme."],
+      }));
+      return {
+        ...page, state: "done" as const, method: "embedded" as const,
+        extracted, extractionModelId: "local-pdf-text", totalTokens: 0,
+      };
+    }
     text = rendered.text;
     image = rendered.image;
   } else if (bytes) {

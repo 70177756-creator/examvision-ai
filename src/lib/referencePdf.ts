@@ -4,7 +4,7 @@ import { pagesLimit } from "./uploads";
 import { positive, RequestError } from "./security";
 
 let busy = false;
-type Rendered = { count: number; text?: string; image?: Uint8Array };
+type Rendered = { count: number; text?: string; printedTotal?: string; image?: Uint8Array };
 export async function referencePdf(bytes: Buffer, page = 0, forceImage = false): Promise<Rendered> {
   if (bytes.length > positive("UPLOAD_BYTES", 3000000, 3000000))
     throw new RequestError(413);
