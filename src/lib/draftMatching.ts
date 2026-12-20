@@ -1,3 +1,4 @@
+import { teacherText } from "./teacherText";
 import {
   version,
   type DraftData,
@@ -777,11 +778,7 @@ export function assembleDraft(
 
       if (solution && !criteria.length) {
         warnings.push("No allocation supplied. Proposed checklist only.");
-        const fallbackLines = solution.solutionSteps.length
-          ? solution.solutionSteps
-          : synthesizedAnswer
-            ? [synthesizedAnswer]
-            : [];
+        const fallbackLines = solution.solutionSteps.filter((step) => teacherText(step).trim() !== teacherText(synthesizedAnswer).trim());
         for (const description of fallbackLines) {
           proposedCriteria.push({
             description,
@@ -902,7 +899,10 @@ export function assembleDraft(
   };
 }
 
-export type DraftView = ReturnType<typeof assembleDraft>;
+export type DraftView = ReturnType<typeof assembleDraft> & {
+  updatedAt?: string;
+  readiness?: import("./rubricValidation").RubricReadiness;
+};
 
 const CANDIDATE_INCREMENTS = [1, 0.5, 0.25, 0.2, 0.1, 0.05, 0.01, 0.001];
 
@@ -984,14 +984,14 @@ export function buildRubricQuestionFromSource(
   source: DraftView["questions"][number],
 ): RubricEdit {
   const old = d.edits.find((e) => e.questionId === source.questionId);
-  const rawAnswer = (old?.officialAnswer ?? source.officialAnswer ?? "").trim();
-  const rawQuestionText = (old?.questionText ?? source.questionText ?? "").trim();
+  const rawAnswer = teacherText(old?.officialAnswer ?? source.officialAnswer).trim();
+  const rawQuestionText = teacherText(old?.questionText ?? source.questionText).trim();
 
   let questionType = source.questionType;
-  let options = source.options ?? [];
+  let options = (source.options ?? []).map(teacherText).filter(Boolean);
   let correctOption: "A" | "B" | "C" | "D" | null = null;
   let officialAnswer = rawAnswer;
-  const solutionSteps = [...(source.solutionSteps ?? [])];
+  const solutionSteps = (source.solutionSteps ?? []).map(teacherText).filter(Boolean);
 
   if (questionType === "MCQ") {
     const multiPartSubItems =
@@ -1020,9 +1020,6 @@ export function buildRubricQuestionFromSource(
       // structured SHORT_ANSWER with its verbatim options embedded in questionText
       // so per-part criteria (1 mark each) validate and grade with exact partial credit.
       questionType = "SHORT_ANSWER";
-      if (options.length && !rawQuestionText.includes(options[0])) {
-        // Keep options visible in prompt if extracted separately
-      }
       options = [];
       correctOption = null;
     }
@@ -1046,7 +1043,7 @@ export function buildRubricQuestionFromSource(
   ]);
 
   const criteria: RubricEdit["criteria"] = source.proposedCriteria.map((c, idx) => {
-    const baseDesc = c.description.trim();
+    const baseDesc = teacherText(c.description).trim();
     const normKey = baseDesc.toLowerCase().replace(/\s+/g, " ");
     const prevCount = seenDesc.get(normKey) ?? 0;
     seenDesc.set(normKey, prevCount + 1);
@@ -1054,7 +1051,8 @@ export function buildRubricQuestionFromSource(
       prevCount === 0 ? baseDesc : `${baseDesc} (part ${idx + 1})`;
 
     const cMarks = c.marks;
-    const hasExplicitPartial = Boolean(c.partialRule?.trim());
+    const partialRule = teacherText(c.partialRule).trim();
+    const hasExplicitPartial = Boolean(partialRule);
     // When no intermediate partial rule is printed for an atomic criterion,
     // allow [0, fullMarks] explicitly so validation does not demand invented partial conditions.
     const allowedScoreLevels =
@@ -1066,9 +1064,9 @@ export function buildRubricQuestionFromSource(
       marks: cMarks,
       keywords: [],
       fullCreditRequirements: hasExplicitPartial
-        ? `${uniqueDesc} (${c.partialRule!.trim()})`
+        ? `${uniqueDesc} (${partialRule})`
         : uniqueDesc,
-      partialCreditConditions: hasExplicitPartial ? [c.partialRule!.trim()] : [],
+      partialCreditConditions: hasExplicitPartial ? [partialRule] : [],
       alternatives: [],
       requiredFormulas: idx === 0 ? explicitFormulas.slice(0, 5) : [],
       requiredUnits: idx === 0 ? explicitUnits.slice(0, 5) : [],

@@ -197,8 +197,7 @@ export function AnalyticsExportView() {
             Class analytics &amp; exports will appear here
           </h2>
           <p className="text-sm text-light-on-surface-variant">
-            Grade at least one student paper to unlock score distributions, difficult
-            question insights, PDF marksheets, and Excel class result sheets.
+            Grade student papers and approve their results in the Review Queue to unlock analytics and exports.
           </p>
         </div>
         <button
@@ -216,7 +215,6 @@ export function AnalyticsExportView() {
   }
 
   const activeCol = gradeColumns[hoveredBarIdx] || gradeColumns[0];
-  const tooltipLeftPct = ((hoveredBarIdx + 0.5) / gradeColumns.length) * 100;
 
   return (
     <div ref={containerRef} className="flex flex-col gap-6">
@@ -226,15 +224,15 @@ export function AnalyticsExportView() {
         className="vintra-glass-card bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-wrap items-center justify-between gap-4"
       >
         <div className="flex items-center gap-3">
-          <label className="text-xs font-bold uppercase tracking-wider text-light-on-surface-variant">
-            Exam:
+          <label htmlFor="report-exam" className="text-xs font-semibold text-light-on-surface-variant">
+            Exam
           </label>
-          <select
+          <select id="report-exam"
             value={selectedExamFilter}
             onChange={(e) => setSelectedExamFilter(e.target.value)}
             className="px-3 py-2 rounded border border-light-outline-variant text-sm font-semibold bg-light-surface-container-low"
           >
-            <option value="all">All Exams ({submissions.length} papers)</option>
+            <option value="all">All exams</option>
             {exams.map((ex) => (
               <option key={ex.id} value={ex.id}>
                 {ex.title}
@@ -275,6 +273,7 @@ export function AnalyticsExportView() {
         </div>
       </section>
 
+      {!filteredSubs.length && <p role="status" className="ev-card rounded-md p-4 text-sm text-slate-600">No approved results for this selection. Final grades appear after approval in the Review Queue.</p>}
       {/* Summary Statistics */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
@@ -314,7 +313,7 @@ export function AnalyticsExportView() {
                 <span>Grade Distribution</span>
               </h3>
               <p className="text-xs text-light-on-surface-variant">
-                Hover or tap any grade column to inspect student count
+                Select a grade to see its number of approved papers.
               </p>
             </div>
             <span className="text-xs font-mono font-semibold text-light-on-surface-variant">
@@ -322,19 +321,11 @@ export function AnalyticsExportView() {
             </span>
           </div>
 
-          <div className="relative pt-10 pb-2 px-2">
-            {/* Sliding Floating Tooltip (transitions left over 0.25s cubic-bezier(.22,1,.36,1)) */}
-            <div
-              style={{
-                left: `${tooltipLeftPct}%`,
-                transform: "translateX(-50%)",
-                transition: "left 0.25s cubic-bezier(0.22, 1, 0.36, 1)",
-              }}
-              className="pointer-events-none absolute top-0 z-10 px-3 py-1 rounded-full bg-sidebar text-white text-xs font-semibold whitespace-nowrap shadow-md"
-            >
+          <div className="grid gap-2 pb-2">
+            <p className="rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-700" aria-live="polite">
               Grade {activeCol.short} ({activeCol.band}) · {activeCol.count}{" "}
               {activeCol.count === 1 ? "student" : "students"}
-            </div>
+            </p>
 
             <div className="h-44 grid grid-cols-6 gap-3 items-end border-b border-light-outline-variant pb-2">
               {gradeColumns.map((col, idx) => {
@@ -345,7 +336,10 @@ export function AnalyticsExportView() {
                     type="button"
                     onMouseEnter={() => setHoveredBarIdx(idx)}
                     onClick={() => setHoveredBarIdx(idx)}
-                    className="h-full flex flex-col justify-end items-center group focus:outline-none"
+                    onFocus={() => setHoveredBarIdx(idx)}
+                    aria-label={"Grade " + col.short + ", " + col.count + " papers"}
+                    aria-pressed={isHighlighted}
+                    className="h-full min-w-0 flex flex-col justify-end items-center group"
                   >
                     <div
                       style={{
@@ -469,7 +463,7 @@ export function AnalyticsExportView() {
           <span>Hardest Questions &amp; Most Missed Points</span>
         </h3>
 
-        <div className="overflow-x-auto">
+        <div className="ev-table" tabIndex={0} role="region" aria-label="Question performance table">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
               <tr>

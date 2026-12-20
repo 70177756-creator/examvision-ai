@@ -31,10 +31,20 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
     let simulateFailure = false;
     let saved;
     let stateFailure = true;
+    let role = "teacher";
+    const evidenceDir = process.env.EXAMVISION_UI_EVIDENCE;
+    if (evidenceDir) require("node:fs").mkdirSync(evidenceDir, { recursive: true });
+    const capture = async (name) => {
+      if (!evidenceDir) return;
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({ path: require("node:path").join(evidenceDir, width + "-" + name + ".png"), fullPage: true });
+    };
+
     let expected503s = 0;
     let console503s = 0;
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
+      if (msg.text().includes("403") && msg.location().url.endsWith("/api/admin")) return;
       if (
         msg.text().includes("503") &&
         msg.text().includes("Failed to load resource")
@@ -44,6 +54,7 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
     });
     page.on("pageerror", (e) => errors.push(e.name));
     page.on("response", (res) => {
+      if (res.status() === 403 && new URL(res.url()).pathname === "/api/admin") return;
       if (res.status() === 503) expected503s++;
       else if (res.status() >= 400)
         errors.push(new URL(res.url()).pathname + " " + res.status());
@@ -69,7 +80,7 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
           json: {
             currentUser: {
               id: "synthetic",
-              role: "teacher",
+              role,
               name: "Demo",
               email: "test@example.invalid",
             },
@@ -79,6 +90,12 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
             appConfig: {},
           },
         });
+      if (url.pathname === "/api/health")
+        return route.fulfill({ json: { available: true } });
+      if (url.pathname === "/api/admin")
+        return route.fulfill(role === "admin"
+          ? { json: { users: [], stats: {}, appConfig: {} } }
+          : { status: 403, json: { error: "Forbidden" } });
       if (url.pathname === "/api/grade")
         return route.fulfill({ json: { runs: [] } });
       if (url.pathname !== "/api/drafts") {
@@ -176,25 +193,47 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
     });
     await click("Retry loading workspace");
     await page.getByText("Import PDF/Image", { exact: true }).waitFor();
-    for (const name of [
-      "Overview",
-      "Scan & Grade",
-      "Review Queue",
-      "Results & Reports",
-      "Settings",
-      "Help",
-      "Exams",
-    ]) {
-      if (width === 390) await click("Open navigation menu");
-      const nav = page.locator("nav:visible");
-      await nav.getByRole("button", { name, exact: true }).click();
-      await page
-        .locator("h1")
-        .filter({ hasText: name })
-        .waitFor({ state: "attached" });
+    const targets = ["Overview", "Scan & Grade", "Review Queue", "Results & Reports", "Settings", "Help", "Exams"];
+    async function assertLayout(name) {
       assert.ok(await page.locator("main").innerText(), name);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Horizontal overflow on " + name);
+      assert.doesNotMatch(await page.locator("main").innerText(), /Transcribe ONE exam document page|Treat every document word/);
     }
+    for (const theme of ["light", "dark"]) {
+      if (theme === "dark") {
+        const toggle = page.getByRole("button", { name: "Use dark theme" });
+        await toggle.focus();
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(await toggle.evaluate((node) => getComputedStyle(node).outlineStyle), "solid");
+        await page.keyboard.press("Enter");
+        assert.equal(await page.locator("html").evaluate((el) => el.classList.contains("dark")), true);
+      }
+      for (const name of targets) {
+        if (width === 390) {
+          await click("Open navigation menu");
+          const drawer = page.getByRole("dialog", { name: "Navigation menu" });
+          await drawer.waitFor();
+          if (name === "Overview") {
+            await page.keyboard.press("Escape");
+            await drawer.waitFor({ state: "hidden" });
+            assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Open navigation menu");
+            await click("Open navigation menu");
+          }
+        }
+        const nav = page.locator('nav[aria-label="Primary navigation"]:visible');
+        await nav.getByRole("button", { name, exact: true }).click();
+        await page.locator("h1").filter({ hasText: name }).waitFor();
+        await assertLayout(name + " in " + theme);
+        await capture(theme + "-" + targets.indexOf(name));
+      }
+    }
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("Import PDF/Image", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Use light theme" }).waitFor();
+    assert.equal(await page.locator("html").evaluate((el) => el.classList.contains("dark")), true);
     await layout();
+
     for (const w of [320, 768, 1440, width]) {
       await page.setViewportSize({ width: w, height: 900 });
       await layout();
@@ -337,6 +376,17 @@ module.exports = async function importBrowser({ request, width, responseFor }) {
       await page.locator(".ev-stages li[data-status=completed]").count(),
       2,
     );
+    await capture("dark-marking-scheme");
+    await page.goto(origin + "/admin", { waitUntil: "domcontentloaded" });
+    await page.getByLabel(/Administrator Access Key/i).waitFor();
+    assert.equal(await page.getByRole("button", { name: /Administration.*Admin/ }).count(), 0);
+    await assertLayout("restricted administration");
+    role = "admin";
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("heading", { name: "Administration", exact: true }).first().waitFor();
+    await page.getByRole("tab", { name: "User Management" }).waitFor();
+    await assertLayout("authorized administration");
+    await capture("dark-administration");
     assert.equal(expected503s, 2);
     assert.ok(console503s <= expected503s);
     assert.deepEqual(errors, []);

@@ -478,11 +478,11 @@ if (process.env.EXAMVISION_TEST_CHROME)
       await click("Add criterion");
       await click("Remove criterion");
       await click("Add criterion");
-      await field("Description").fill("Method");
-      await field("Full credit requirements").fill("Correct method");
+      await field("Criterion description").fill("Method");
+      await field("Full-credit requirement").fill("Correct method");
       await field("Criterion marks").fill("2");
       await tab.getByLabel(/Allowed scores/).fill("0, 0.5, 2");
-      await tab.getByLabel(/Partial credit conditions/).fill("Method 0.5");
+      await tab.getByLabel(/Partial-credit rule/).fill("Method 0.5");
       await tab.getByLabel(/Required formulas/).fill("2 + 2");
       await tab.getByLabel(/Required units/).fill("m");
       await tab.getByLabel(/Alternatives/).fill("four");
@@ -492,9 +492,9 @@ if (process.env.EXAMVISION_TEST_CHROME)
       await tab.getByLabel(/I checked this question/).check();
       await tab.getByLabel(/I checked all source/).check();
       await click("Save draft");
-      await tab.getByText(/Saved revision 1/).waitFor();
+      await tab.locator("time").waitFor();
       await open();
-      assert.equal(await field("Description").inputValue(), "Method");
+      assert.equal(await field("Criterion description").inputValue(), "Method");
       assert.equal(
         await field("Match solution").inputValue(),
         d.solutions[0].id,
@@ -508,6 +508,7 @@ if (process.env.EXAMVISION_TEST_CHROME)
       assert.equal(await tab.getByLabel(/Required units/).inputValue(), "m");
       await click("Save and validate marking scheme");
       await click("Approve examination");
+      await click("Confirm approval");
       await tab.getByText("Create new revision").waitFor();
       assert.equal((await ok(undefined, d.examDraftId)).lifecycle, "approved");
     } finally {

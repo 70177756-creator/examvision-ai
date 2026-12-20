@@ -1,5 +1,7 @@
 "use client";
 
+import { Modal } from "@/components/ui/Primitives";
+
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -85,6 +87,7 @@ export function OwnerAdminView() {
 
   const [activeTab, setActiveTab] = useState<AdminSectionTab>("overview");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [authorized, setAuthorized] = useState(false);
   const [accessCode, setAccessCode] = useState("");
   const [claiming, setClaiming] = useState(false);
@@ -133,6 +136,7 @@ export function OwnerAdminView() {
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
+    setLoadError(false);
     try {
       const res = await fetch("/api/admin", { cache: "no-store" });
       if (res.status === 401 || res.status === 403) {
@@ -141,7 +145,7 @@ export function OwnerAdminView() {
         return;
       }
       if (!res.ok) {
-        setAuthorized(false);
+        setLoadError(true);
         return;
       }
       const payload = (await res.json()) as AdminDataPayload;
@@ -151,7 +155,7 @@ export function OwnerAdminView() {
         setConfigDraft(payload.appConfig);
       }
     } catch {
-      setAuthorized(false);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -259,6 +263,13 @@ export function OwnerAdminView() {
         u.role.toLowerCase().includes(q)
     );
   }, [data, userSearch]);
+
+  if (loadError) {
+    return <SectionCard title="Administration unavailable">
+      <p role="alert" className="text-sm text-slate-700">The administration service could not be reached.</p>
+      <button className="ev-secondary mt-3" type="button" onClick={() => void loadAdminData()}>Retry administration</button>
+    </SectionCard>;
+  }
 
   if (loading) {
     return (
@@ -673,12 +684,7 @@ export function OwnerAdminView() {
 
       {/* Edit User Modal */}
       {editingUser && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit user account"
-        >
+        <Modal label="Edit user account" onDismiss={() => setEditingUser(null)} className="!max-w-md">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="font-headline text-base font-semibold text-slate-900">
@@ -696,10 +702,10 @@ export function OwnerAdminView() {
 
             <form onSubmit={handleSaveUser} className="p-5 flex flex-col gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="admin-user-name" className="block text-xs font-semibold text-slate-700 mb-1">
                   Name
                 </label>
-                <input
+                <input id="admin-user-name"
                   type="text"
                   value={editingUser.name}
                   onChange={(e) =>
@@ -710,10 +716,10 @@ export function OwnerAdminView() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="admin-user-department" className="block text-xs font-semibold text-slate-700 mb-1">
                   Department
                 </label>
-                <input
+                <input id="admin-user-department"
                   type="text"
                   value={editingUser.department}
                   onChange={(e) =>
@@ -724,10 +730,10 @@ export function OwnerAdminView() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="admin-user-role" className="block text-xs font-semibold text-slate-700 mb-1">
                   Role
                 </label>
-                <select
+                <select id="admin-user-role"
                   value={editingUser.role}
                   onChange={(e) =>
                     setEditingUser({ ...editingUser, role: e.target.value })
@@ -762,7 +768,7 @@ export function OwnerAdminView() {
               </div>
             </form>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

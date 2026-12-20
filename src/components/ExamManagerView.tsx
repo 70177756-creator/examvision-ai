@@ -1,5 +1,7 @@
 "use client";
 
+import { readinessLabel } from "@/lib/rubricValidation";
+
 import { ReferencePicker } from "./ReferencePicker";
 import {ExamDraftView} from "./ExamDraftView";
 import { GradingPipeline } from "./GradingPipeline";
@@ -239,7 +241,7 @@ export function ExamManagerView() {
     }
   };
 
-  if (importFiles) return <ExamDraftView resumeKey={resumeKey} initialFiles={importFiles} onApproved={refreshState} onScan={async id=>{
+  if (importFiles) return <ExamDraftView technical={currentUser?.role === "admin"} resumeKey={resumeKey} initialFiles={importFiles} onApproved={refreshState} onScan={async id=>{
     try{sessionStorage.removeItem(resumeKey)}catch{}
     await refreshState();
     setSelectedScannerExamId(id);
@@ -264,11 +266,12 @@ export function ExamManagerView() {
       {/* Top Exam Switcher & Action Buttons */}
       <section className="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setImportFiles([])} className="rounded bg-light-primary px-4 py-2 text-sm font-semibold text-white">Import documents</button>
+          <button type="button" onClick={() => setImportFiles([])} className="ev-primary">Import documents</button>
           {exams.map((ex) => (
             <button
               key={ex.id}
               type="button"
+              aria-pressed={selectedId === ex.id}
               onClick={() => loadExamIntoEditor(ex.id)}
               className={`px-3.5 py-2 rounded text-xs sm:text-sm font-semibold border transition-colors ${
                 selectedId === ex.id
@@ -365,15 +368,13 @@ export function ExamManagerView() {
                         Ready for student papers
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 mt-1">
-                      Immutable rubric digest{" "}
-                      <code className="font-mono">
-                        {existingExam.approval!.digest.slice(0, 12)}
-                      </code>
+                    <p className="text-sm text-slate-600 mt-1">
+                      {readinessLabel({ready: existingExam.questions.length, total: existingExam.questions.length})}
                       {existingExam.approval!.approvedAt
                         ? ` · Approved ${new Date(existingExam.approval!.approvedAt).toLocaleString()}`
                         : ""}
                     </p>
+                    <p className="mt-1 text-sm text-slate-600">Student papers reuse the approved sources and rubric automatically.</p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -423,12 +424,12 @@ export function ExamManagerView() {
                       }}
                       className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-sm"
                     >
-                      Upload Student Papers
+                      Upload student papers
                     </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
                   <div className="rounded bg-white border border-slate-200 p-3">
                     <p className="text-[11px] font-semibold text-slate-500">
                       Student Papers

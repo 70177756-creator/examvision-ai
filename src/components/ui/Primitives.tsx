@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 
 export type BadgeTone = "indigo" | "blue" | "emerald" | "amber" | "rose" | "slate";
 
@@ -177,5 +177,36 @@ export function EmptyState({
         </div>
       )}
     </div>
+  );
+}
+
+export function Modal({
+  label, onDismiss, className = "", children,
+}: {
+  label: string;
+  onDismiss: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    const previous = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={label}
+      onCancel={(event) => { event.preventDefault(); onDismiss(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onDismiss(); }}
+      className={"m-auto max-h-[95dvh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-lg bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/65 " + className}>
+      {children}
+    </dialog>
   );
 }

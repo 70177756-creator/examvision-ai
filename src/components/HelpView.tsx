@@ -91,7 +91,7 @@ export function HelpView() {
       {/* 5-Step Workflow */}
       <SectionCard
         title="End-to-End Grading Workflow"
-        description="Follow these five steps to grade a full batch of student papers accurately."
+        description="Follow the workflow from exam setup to approved results."
       >
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {WORKFLOW_STEPS.map((item) => {

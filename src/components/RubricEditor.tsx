@@ -4,10 +4,12 @@ import {
   buildRubricQuestionFromSource,
   generateDraftRubric,
   type DraftView,
-  type MatchDetailStatus,
 } from "@/lib/draftMatching";
 import type { RubricEdit as Question } from "@/lib/draftContracts";
-import { validateRubric } from "@/lib/rubricValidation";
+import { getRubricReadiness, readinessLabel, validateRubric } from "@/lib/rubricValidation";
+import { questionTypeLabel, sourceRoleLabel, teacherText } from "@/lib/teacherText";
+import { Modal, StatusBadge } from "@/components/ui/Primitives";
+import { SourcePageCard } from "@/components/ui/SourcePageCard";
 
 type Criterion = Question["criteria"][number];
 type View = DraftView & {
@@ -15,10 +17,8 @@ type View = DraftView & {
 };
 const card =
   "rounded-md border border-light-outline-variant bg-white p-4 grid gap-3 min-w-0";
-const field =
-  "block mt-1 w-full border border-light-outline-variant rounded p-2 bg-white";
-const button =
-  "rounded px-3 py-2 bg-light-primary text-white disabled:opacity-50";
+const field = "ev-form block mt-1";
+const button = "ev-primary";
 const split = (s: string) => (s === "" ? [] : s.split("\n"));
 const value = (s: string) => (s === "" ? null : Number(s));
 
@@ -67,31 +67,61 @@ function initial(d: View, source?: View["questions"][number]): Question {
   };
 }
 
-function rows(d: View) {
-  return generateDraftRubric(d).rubric;
+function statusFor(
+  row: Question,
+  ambiguous: boolean,
+  complete: boolean,
+) {
+  if (!row.matchingSolutionId && !row.manualAnswer)
+    return ambiguous ? { label: "Ambiguous match", tone: "amber" as const } : { label: "Unmatched", tone: "rose" as const };
+  return complete
+    ? { label: row.manualAnswer ? "Verified answer" : "Matched and complete", tone: "emerald" as const }
+    : { label: "Matched but incomplete", tone: "amber" as const };
 }
 
-const MATCH_STATUS_LABELS: Record<
-  MatchDetailStatus,
-  { label: string; className: string }
-> = {
-  matched_complete: {
-    label: "Matched and complete",
-    className: "bg-emerald-50 text-emerald-800 border-emerald-200",
-  },
-  matched_incomplete: {
-    label: "Matched but incomplete",
-    className: "bg-amber-50 text-amber-800 border-amber-200",
-  },
-  ambiguous: {
-    label: "Ambiguous match",
-    className: "bg-amber-50 text-amber-900 border-amber-300",
-  },
-  unmatched: {
-    label: "Unmatched",
-    className: "bg-rose-50 text-rose-800 border-rose-200",
-  },
-};
+const subpartLine = /^\s*(?:Q(?:uestion)?\s*\d+\s*)?\(([a-z0-9]+)\)\s+(.+)$/i;
+
+function McqPreview({ question, source }: { question: Question; source: View["questions"][number] | undefined }) {
+  const options = (question.options.length ? question.options : source?.options ?? []).map(teacherText).filter(Boolean);
+  if (question.questionType !== "MCQ" && source?.questionType !== "MCQ" && options.length < 2) return null;
+  const parts = teacherText(question.officialAnswer).split("\n").flatMap((line) => {
+    const match = subpartLine.exec(line);
+    return match ? [{ label: match[1], answer: match[2] }] : [];
+  });
+  return (
+    <section className="grid gap-3 rounded-md border border-indigo-200 bg-indigo-50 p-3" aria-label="MCQ preview">
+      <p className="font-semibold">MCQ <span className="text-sm font-normal">· {question.maxMarks ?? "Unallocated"} marks</span></p>
+      {options.length > 0 && (
+        <ul className="grid gap-1">
+          {options.map((option, index) => {
+            const letter = String.fromCharCode(65 + index);
+            return (
+              <li className="ev-preview rounded-md bg-white px-3 py-2" key={index}>
+                {options.length <= 4 && !/^[A-D][.)\s]/i.test(option) ? letter + ". " : ""}{option}
+                {question.correctOption === letter && <span className="ml-2 text-emerald-800 font-semibold">Correct option</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {parts.map(({ label, answer }, index) => {
+        const criteria = question.criteria.filter((criterion) =>
+          new RegExp("^\\s*(?:part\\s*)?\\(" + label + "\\)", "i").test(criterion.description));
+        return (
+          <div className="grid gap-1 rounded-md border border-indigo-200 bg-white p-3" key={index}>
+            <p className="font-semibold">Part ({label})</p>
+            <p className="ev-preview">Official answer {answer}</p>
+            {criteria.map((criterion) => (
+              <p className="ev-preview text-slate-700" key={criterion.id}>
+                {teacherText(criterion.description)} · {criterion.marks ?? "Unallocated"} marks
+              </p>
+            ))}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
 
 export function RubricEditor({
   draft: d,
@@ -102,6 +132,7 @@ export function RubricEditor({
   dirty,
   back,
   onScan,
+  technical,
 }: {
   draft: View;
   busy: boolean;
@@ -111,6 +142,7 @@ export function RubricEditor({
   dirty: (v: boolean) => void;
   back: () => void;
   onScan?: (examId: string) => Promise<void>;
+  technical?: boolean;
 }) {
   const generated = generateDraftRubric(d);
   const [rubric, setRubric] = useState(() => generated.rubric);
@@ -119,9 +151,8 @@ export function RubricEditor({
     d.details.totalMarks ?? generated.inferredTotalMarks,
   );
   const [reviewed, setReviewed] = useState(d.reviewed ?? false);
-  const [changed, setChanged] = useState(
-    !d.rubric && d.details.totalMarks === null && generated.inferredTotalMarks !== null,
-  );
+  const [changed, setChanged] = useState(false);
+  const [approvalOpen, setApprovalOpen] = useState(false);
   const [levels, setLevels] = useState<Record<string, string>>({});
   const q = rubric[index];
   const original = d.questions.find((r) => r.questionId === q?.questionId);
@@ -144,9 +175,15 @@ export function RubricEditor({
     },
     rubric,
   );
-  const ready = rubric.filter(
-    (r) => !issues.some((i) => i.questionId === r.questionId),
-  ).length;
+  const readiness = d.readiness ?? getRubricReadiness(d);
+  const savedRows = new Map(generated.rubric.map((row) => [row.questionId, row]));
+  const status = (row: Question) => {
+    const saved = savedRows.get(row.questionId);
+    if (!saved) return { tone: "slate" as const, label: "Save to check readiness" };
+    return statusFor(saved, d.questions.some((source) =>
+      source.questionId === row.questionId && source.matchingStatus === "ambiguous"
+    ), readiness.readyIds.includes(row.questionId));
+  };
 
   useEffect(() => {
     function warn(e: BeforeUnloadEvent) {
@@ -316,15 +353,16 @@ export function RubricEditor({
             <h3 className="font-bold text-lg">
               Marking scheme &middot; Version {d.rubricVersion ?? 1}
             </h3>
-            <p role="status" className="text-sm text-slate-700">
-              {d.lifecycle === "approved"
-                ? "Ready for student papers"
-                : locked
-                  ? d.lifecycle
-                  : changed
-                    ? "Unsaved changes"
-                    : "Saved revision " + d.revision}{" "}
-              &middot; {ready} of {rubric.length} questions ready
+            <p className="mt-1 text-sm text-slate-700" role="status">
+              {readinessLabel(readiness)} · {d.lifecycle === "approved" ? "Ready for student papers"
+                : d.lifecycle === "archived" ? "Archived"
+                : readiness.canApprove ? "Ready for approval"
+                : "Needs teacher review"}
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              {changed ? "Unsaved changes" : d.rubric || d.complete ? (
+                <>Saved {d.editedAt || d.updatedAt ? <time dateTime={d.editedAt ?? d.updatedAt}>{new Date((d.editedAt ?? d.updatedAt)!).toLocaleString()}</time> : ""}</>
+              ) : "Suggested marking scheme"}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -340,9 +378,11 @@ export function RubricEditor({
                     )
                   )
                     return;
-                  submit(async () =>
-                    finish(await api({ ...ref, action: "rematch" })),
-                  );
+                  submit(async () => {
+                    const saved = await api({ ...ref, action: "rematch" });
+                    const refreshed = await api(undefined, saved.examDraftId).catch(() => saved);
+                    finish(refreshed);
+                  });
                 }}
               >
                 Re-run automatic matching
@@ -377,10 +417,10 @@ export function RubricEditor({
         {d.lifecycle === "approved" && (
           <div className="rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-950 grid gap-1">
             <strong>
-              Locked Approved Rubric Version {d.rubricVersion ?? 1} &middot; Ready for student papers
+              Approved rubric version {d.rubricVersion ?? 1} &middot; Ready for student papers
             </strong>
             <p>
-              Question paper and official solution are permanently bound to this rubric version. You will not be asked to upload them again when grading student papers.
+Student papers automatically use the approved question paper, official solution and marking scheme.
             </p>
             <div className="flex flex-wrap gap-3 pt-1">
               {paperDoc?.fileId && (
@@ -390,7 +430,7 @@ export function RubricEditor({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Locked Question Paper
+                  Open question paper
                 </a>
               )}
               {solutionDoc?.fileId && (
@@ -400,7 +440,7 @@ export function RubricEditor({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Locked Official Solution
+                  Open official solution
                 </a>
               )}
             </div>
@@ -439,8 +479,9 @@ export function RubricEditor({
 
         {/* Question <-> Official Solution Match Table */}
         {d.questions.length > 0 && (
-          <div className="overflow-x-auto rounded border border-slate-200">
-            <table className="w-full text-left border-collapse text-xs">
+          <div className="ev-table" tabIndex={0} role="region" aria-label="Saved solution matches">
+            <table className="w-full min-w-[38rem] text-left border-collapse text-xs">
+              <caption className="sr-only">Saved question and solution readiness</caption>
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <th className="py-2 px-3">Question</th>
@@ -457,56 +498,25 @@ export function RubricEditor({
                     (x) => x.questionId === r.questionId,
                   );
                   const matchedSol = d.solutions.find(
-                    (s) => s.id === r.matchingSolutionId,
+                    (s) => s.id === savedRows.get(r.questionId)?.matchingSolutionId,
                   );
-                  const qIssues = issues.filter(
-                    (iss) =>
-                      iss.questionId === r.questionId && iss.code !== "review",
-                  );
-                  const effectiveStatus: MatchDetailStatus = r.manualAnswer
-                    ? qIssues.length === 0
-                      ? "matched_complete"
-                      : "matched_incomplete"
-                    : !matchedSol
-                      ? src?.matchingStatus === "ambiguous"
-                        ? "ambiguous"
-                        : "unmatched"
-                      : qIssues.length === 0
-                        ? "matched_complete"
-                        : "matched_incomplete";
-                  const badge = MATCH_STATUS_LABELS[effectiveStatus];
-                  const confPct = matchedSol
-                    ? r.matchingSolutionId === src?.matchingSolutionId
-                      ? Math.round((src?.matchConfidence ?? 1) * 100)
-                      : 100
-                    : 0;
-                  const missingList = [
-                    ...(src?.missingFields?.map(
-                      (m) =>
-                        `${m.field}${m.page ? ` (p.${m.page})` : ""}: ${m.action}`,
-                    ) ?? []),
-                    ...qIssues
-                      .map((iss) => iss.message)
-                      .filter(
-                        (msg) =>
-                          !(src?.missingFields ?? []).some((m) =>
-                            msg.toLowerCase().includes(m.field.toLowerCase()),
-                          ),
-                      ),
-                  ];
+                  const saved = savedRows.get(r.questionId);
+                  const badge = status(r);
+                  const complete = readiness.readyIds.includes(r.questionId);
+                  const confPct = saved?.matchingSolutionId === src?.matchingSolutionId ? Math.round((src?.matchConfidence ?? 0) * 100) : undefined;
 
                   return (
                     <tr
                       key={r.questionId}
-                      onClick={() => select(i)}
-                      className={`cursor-pointer hover:bg-slate-50 ${
+                      className={`hover:bg-slate-50 ${
                         index === i ? "bg-blue-50/40" : ""
                       }`}
                     >
                       <td className="py-2 px-3 font-semibold text-slate-900">
-                        {r.sectionId ? `${r.sectionId} ` : ""}Q
-                        {r.questionNumber || i + 1}
-                        {r.subQuestionNumber ? `(${r.subQuestionNumber})` : ""}
+                        <button type="button" className="underline underline-offset-2" onClick={() => select(i)}>
+                          Question {teacherText(r.questionNumber) || i + 1}{r.subQuestionNumber ? " (" + teacherText(r.subQuestionNumber) + ")" : ""}
+                        </button>
+                        {r.sectionId && <span className="block font-normal text-slate-600">{teacherText(r.sectionId)}</span>}
                         {src?.questionSourcePages?.length ? (
                           <span className="block font-normal text-[11px] text-slate-500">
                             Paper p.{src.questionSourcePages.join(",")}
@@ -517,7 +527,7 @@ export function RubricEditor({
                         {matchedSol ? (
                           <>
                             <span className="font-medium">
-                              Sol Q{matchedSol.item.questionNumber || "?"}
+                              Official solution {teacherText(matchedSol.item.questionNumber) || ""}
                               {matchedSol.item.subQuestionNumber
                                 ? `(${matchedSol.item.subQuestionNumber})`
                                 : ""}
@@ -529,38 +539,25 @@ export function RubricEditor({
                               ].join(",")}
                             </span>
                           </>
-                        ) : r.manualAnswer ? (
+                        ) : saved?.manualAnswer ? (
                           "Teacher verified answer"
                         ) : (
                           <span className="text-rose-700 font-medium">
-                            No match
+                            Not matched yet
                           </span>
                         )}
                       </td>
                       <td className="py-2 px-3 font-mono tabular-nums">
-                        {matchedSol ? `${confPct}%` : "—"}
+                        {matchedSol && confPct !== undefined ? confPct + "%" : "—"}
                       </td>
-                      <td className="py-2 px-3 text-slate-600 max-w-[220px] truncate">
-                        {matchedSol &&
-                        r.matchingSolutionId !== src?.matchingSolutionId
-                          ? "Selected by teacher"
-                          : src?.matchEvidence ?? "Manual question"}
+                      <td className="py-2 px-3 text-slate-600 max-w-[14rem]">
+                        {teacherText(src?.matchEvidence) || "—"}
                       </td>
-                      <td className="py-2 px-3 text-slate-600 max-w-[240px]">
-                        {effectiveStatus === "matched_complete" ? (
-                          <span className="text-emerald-700">None</span>
-                        ) : (
-                          <span className="text-amber-800">
-                            {missingList[0] || "Review required"}
-                          </span>
-                        )}
+                      <td className="py-2 px-3 text-slate-600 max-w-[14rem]">
+                        {complete ? "None" : saved ? "Review the saved question" : "Save to validate"}
                       </td>
                       <td className="py-2 px-3">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-full border text-[11px] font-semibold ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
+                        <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
                       </td>
                     </tr>
                   );
@@ -575,7 +572,7 @@ export function RubricEditor({
             Original document warnings ({d.extractionWarnings.length})
           </summary>
           {d.extractionWarnings.map((w, i) => (
-            <p key={i}>{w}</p>
+            <p className="ev-preview" key={i}>{teacherText(w)}</p>
           ))}
         </details>
         {rubric.some((q) => q.optionalGroup?.trim()) && (
@@ -602,11 +599,11 @@ export function RubricEditor({
             <button
               key={r.questionId}
               aria-current={index === i}
-              className={index === i ? button : "border rounded px-3"}
+              className={(index === i ? button : "ev-secondary") + " flex-col gap-0.5"}
               onClick={() => select(i)}
             >
-              {r.sectionId} Q{r.questionNumber || i + 1}
-              {r.subQuestionNumber}
+              <span className="block">Q{teacherText(r.questionNumber) || i + 1}{teacherText(r.subQuestionNumber)}</span>
+              <span className={index === i ? "block text-xs" : "block text-xs text-slate-600"}>{status(r).label}</span>
             </button>
           ))}
           {!locked && (
@@ -630,29 +627,23 @@ export function RubricEditor({
             <h4 className="font-bold">Original sources</h4>
             {original && (
               <>
-                <p dir="auto">{original.questionText}</p>
+                <p className="ev-preview" dir="auto">{teacherText(original.questionText)}</p>
                 {[
                   ...original.equations,
                   ...original.tables,
                   ...original.diagrams,
                   ...original.options,
                 ].map((s, i) => (
-                  <p key={i}>{s}</p>
+                  <p className="ev-preview" key={i}>{teacherText(s)}</p>
                 ))}
                 {original.sourcePageReferences.map((r, i) => (
                   <p key={i}>
-                    {r.role} {r.page} &middot; {r.evidence}
-                  </p>
-                ))}
-                {original.missingFields?.map((m, i) => (
-                  <p className="text-rose-800 text-xs" key={"mf-" + i}>
-                    Missing {m.field}
-                    {m.page ? ` (source page ${m.page})` : ""}: {m.action}
+                    {sourceRoleLabel[r.role]} · Page {r.page} <span className="ev-preview">{teacherText(r.evidence)}</span>
                   </p>
                 ))}
                 {original.extractionWarnings.map((w, i) => (
                   <p className="text-amber-800" key={i}>
-                    {w}
+                    {teacherText(w)}
                   </p>
                 ))}
               </>
@@ -660,54 +651,37 @@ export function RubricEditor({
             {d.solutions.map((s, i) => (
               <details key={s.id}>
                 <summary>
-                  Solution {i + 1} &middot; {s.item.sectionId}{" "}
-                  {s.item.questionNumber}
-                  {s.item.subQuestionNumber}{" "}
+                  Official solution {i + 1} &middot; {teacherText(s.item.sectionId)}{" "}
+                  {teacherText(s.item.questionNumber)}
+                  {teacherText(s.item.subQuestionNumber)}{" "}
                   {unused.includes(s) ? "(unused)" : "(matched)"}
                 </summary>
-                <p>{s.item.officialAnswer}</p>
+                <p className="ev-preview">{teacherText(s.item.officialAnswer)}</p>
                 {s.item.solutionSteps.map((t, j) => (
-                  <p key={j}>{t}</p>
+                  <p className="ev-preview" key={j}>{teacherText(t)}</p>
                 ))}
                 {s.item.criteria.map((c, j) => (
                   <p key={j}>
-                    {c.description} ({c.marks ?? "?"}) {c.partialRule}
+                    {teacherText(c.description)} ({c.marks ?? "?"}) {teacherText(c.partialRule)}
                   </p>
                 ))}
                 {s.refs.map((r, j) => (
                   <p key={j}>
-                    Page {r.page} &middot; {r.evidence}
+                    Source page {r.page} &middot; <span className="ev-preview">{teacherText(r.evidence)}</span>
                   </p>
                 ))}
               </details>
             ))}
-            {d.pages.map((p) => (
-              <details key={p.id}>
-                <summary>
-                  {p.role} page {p.page} &middot; {p.state}
-                </summary>
-                {p.typed ? (
-                  <p className="whitespace-pre-wrap">{p.typed}</p>
-                ) : p.mime === "application/pdf" ? (
-                  <a className="underline" href={"/api/files/" + p.fileId}>
-                    Download PDF, page {p.filePage}
-                  </a>
-                ) : (
-                  <img
-                    loading="lazy"
-                    src={"/api/files/" + p.fileId}
-                    alt={p.role + " page " + p.page}
-                  />
-                )}
-              </details>
-            ))}
+            {d.pages.map((page) => <SourcePageCard key={page.id} page={page} technical={technical} />)}
           </aside>
           <fieldset
             disabled={busy || locked}
             className={card}
             key={q.questionId}
           >
-            <legend className="font-bold">Question {index + 1}</legend>
+            <legend className="font-bold">Question {teacherText(q.questionNumber) || index + 1}{q.subQuestionNumber && " (" + teacherText(q.subQuestionNumber) + ")"}</legend>
+            <div><StatusBadge tone={status(q).tone}>{status(q).label}</StatusBadge></div>
+            <McqPreview question={q} source={original} />
             <div className="grid gap-2 sm:grid-cols-2">
               {(
                 [
@@ -763,7 +737,7 @@ export function RubricEditor({
                     "MATH",
                     "PROGRAMMING",
                   ].map((t) => (
-                    <option key={t}>{t}</option>
+                    <option key={t} value={t}>{t === "SHORT_ANSWER" && original?.questionType === "MCQ" ? "MCQ with subparts" : questionTypeLabel[t as Question["questionType"]]}</option>
                   ))}
                 </select>
               </label>
@@ -780,12 +754,13 @@ export function RubricEditor({
                 </label>
               ))}
             </div>
-            <label>
+            <label htmlFor="rubric-question-text">
               Question text
               <textarea
+                id="rubric-question-text"
                 className={field}
                 dir="auto"
-                value={q.questionText}
+                value={teacherText(q.questionText)}
                 onChange={(e) => change({ questionText: e.target.value })}
               />
             </label>
@@ -801,17 +776,18 @@ export function RubricEditor({
                   <option value={s.id} key={s.id}>
                     {i + 1}. {s.item.sectionId} {s.item.questionNumber}
                     {s.item.subQuestionNumber} &middot;{" "}
-                    {s.item.officialAnswer?.slice(0, 70)}
+                    {teacherText(s.item.officialAnswer).replace(/\s+/g, " ").slice(0, 70)}
                   </option>
                 ))}
               </select>
             </label>
-            <label>
+            <label htmlFor="rubric-official-answer">
               Official answer
               <textarea
+                id="rubric-official-answer"
                 className={field}
                 dir="auto"
-                value={q.officialAnswer}
+                value={teacherText(q.officialAnswer)}
                 onChange={(e) => change({ officialAnswer: e.target.value })}
               />
             </label>
@@ -855,7 +831,7 @@ export function RubricEditor({
                   (one per line)
                   <textarea
                     className={field}
-                    value={q[k].join("\n")}
+                    value={teacherText(q[k].join("\n"))}
                     onChange={(e) => change({ [k]: split(e.target.value) })}
                   />
                 </label>
@@ -890,14 +866,14 @@ export function RubricEditor({
                     <label key={k}>
                       {
                         [
-                          "Description",
-                          "Full credit requirements",
-                          "Error carried forward rule",
+                          "Criterion description",
+                          "Full-credit requirement",
+                          "Error-carried-forward rule",
                         ][j]
                       }
                       <textarea
                         className={field}
-                        value={c[k]}
+                        value={teacherText(c[k])}
                         onChange={(e) => patch({ [k]: e.target.value })}
                       />
                     </label>
@@ -943,7 +919,7 @@ export function RubricEditor({
                     <label key={k}>
                       {
                         [
-                          "Partial credit conditions",
+                          "Partial-credit rule",
                           "Alternatives",
                           "Required formulas",
                           "Required units",
@@ -953,7 +929,7 @@ export function RubricEditor({
                       (one per line)
                       <textarea
                         className={field}
-                        value={c[k].join("\n")}
+                        value={teacherText(c[k].join("\n"))}
                         onChange={(e) => patch({ [k]: split(e.target.value) })}
                       />
                     </label>
@@ -1075,26 +1051,29 @@ export function RubricEditor({
               disabled={
                 busy ||
                 changed ||
-                !!issues.length ||
-                d.lifecycle !== "ready_for_approval"
+                !readiness.canApprove
               }
-              onClick={() => {
-                if (
-                  confirm(
-                    "Approve this examination and permanently freeze this marking scheme?",
-                  )
-                )
-                  submit(async () =>
-                    finish(
-                      await api({ ...ref, action: "approve", confirm: true }),
-                    ),
-                  );
-              }}
+              onClick={() => setApprovalOpen(true)}
             >
               Approve examination
             </button>
           </div>
         </section>
+      )}
+      {approvalOpen && (
+        <Modal label="Approve examination" onDismiss={() => setApprovalOpen(false)}>
+          <div className="grid gap-4 p-5">
+            <h3 className="text-lg font-bold">Approve this marking scheme?</h3>
+            <p className="text-sm text-slate-700">{readinessLabel(readiness)}. Approval locks this version for student grading.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="ev-secondary" onClick={() => setApprovalOpen(false)}>Keep editing</button>
+              <button type="button" className="ev-primary" onClick={() => {
+                setApprovalOpen(false);
+                submit(async () => finish(await api({ ...ref, action: "approve", confirm: true })));
+              }}>Confirm approval</button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

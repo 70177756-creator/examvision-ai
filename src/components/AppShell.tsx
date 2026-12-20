@@ -5,7 +5,6 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardCheck,
-  Clock,
   FileText,
   HelpCircle,
   LayoutDashboard,
@@ -20,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { useExamVision } from "@/context/ExamVisionContext";
+import { Modal } from "@/components/ui/Primitives";
+import { ThemeControl } from "@/components/ui/ThemeControl";
 import { AuthScreen } from "@/components/AuthScreen";
 import { UserGuideModal } from "@/components/UserGuideModal";
 import { NavSection } from "@/types/exam";
@@ -141,24 +142,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useExamVision();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [liveClock, setLiveClock] = useState<string>("");
-
   useEffect(() => {
-    const updateClock = () => {
-      const now = new Date();
-      setLiveClock(
-        now.toLocaleString(undefined, {
-          weekday: "short",
-          day: "2-digit",
-          month: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-        })
-      );
-    };
-    updateClock();
-    const id = setInterval(updateClock, 15000);
-    return () => clearInterval(id);
+    const desktop = matchMedia("(min-width: 1024px)");
+    const closeOnDesktop = () => { if (desktop.matches) setMobileMenuOpen(false); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
   }, []);
 
   const isAdmin = currentUser?.role === "admin";
@@ -181,7 +169,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           alt="ExamVision AI"
           className="w-12 h-12 object-contain"
         />
-        <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
+        <div role="status" className="flex items-center gap-2 text-sm font-medium text-slate-600">
           <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
           <span>Loading ExamVision AI workspace...</span>
         </div>
@@ -194,7 +182,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const pendingReviewCount = submissions.filter(
-    (s) => s.needsHumanReview && s.reviewStatus !== "teacher_approved"
+    (s) => s.reviewStatus !== "teacher_approved"
   ).length;
 
   const initials = (currentUser.name || "T")
@@ -318,24 +306,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Deep-Navy Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-sidebar border-r border-slate-800/80 sticky top-0 h-screen">
+      <a href="#workspace" className="sr-only focus:not-sr-only focus:fixed focus:z-50 focus:top-3 focus:left-3 ev-secondary">Skip to content</a>
+      {/* Desktop sidebar */}
+      <aside data-sidebar className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-sidebar border-r border-slate-800/80 sticky top-0 h-screen">
         {renderSidebarContent()}
       </aside>
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-50 lg:hidden flex"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Navigation menu"
-        >
-          <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-sidebar h-full shadow-2xl flex flex-col">
+        <Modal label="Navigation menu" onDismiss={() => setMobileMenuOpen(false)}
+          className="!m-0 !max-h-none h-[100dvh] !w-[min(18rem,85vw)] !rounded-none">
+          <aside data-sidebar className="relative flex h-full flex-col bg-sidebar">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -346,7 +327,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
             {renderSidebarContent()}
           </aside>
-        </div>
+        </Modal>
       )}
 
       {/* Main Workspace Area */}
@@ -368,19 +349,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 ExamVision AI
               </span>
               <span className="hidden sm:inline text-slate-300">/</span>
-              <h1 className="font-headline text-base sm:text-lg font-semibold text-slate-900 truncate">
+              <h1 className="font-headline text-sm sm:text-lg leading-tight font-semibold text-slate-900">
                 {SECTION_TITLES[activeSection] || "Overview"}
               </h1>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {liveClock && (
-              <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-100/80 border border-slate-200/80 text-xs font-medium text-slate-600 tabular-nums">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                <span>{liveClock}</span>
-              </div>
-            )}
+            <ThemeControl />
 
             {activeSection !== "create-exam" && (
               <button
@@ -400,7 +376,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-saas-sm transition-colors"
               >
                 <ScanLine className="w-3.5 h-3.5" />
-                <span className="hidden xs:inline sm:inline">Scan &amp; Grade</span>
+                <span className="sr-only sm:not-sr-only">Scan &amp; Grade</span>
               </button>
             )}
           </div>
@@ -414,12 +390,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {appConfig.announcementBanner?.trim() && (
           <div className="bg-indigo-50 border-b border-indigo-100 px-4 sm:px-6 lg:px-8 py-2.5 flex items-center gap-2.5 text-xs font-medium text-indigo-900">
             <Megaphone className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="truncate">{appConfig.announcementBanner}</span>
+            <span>{appConfig.announcementBanner}</span>
           </div>
         )}
 
         {/* Page Content */}
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-7">
+        <main id="workspace" tabIndex={-1} className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-7">
           {children}
         </main>
       </div>
@@ -432,7 +408,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 max-w-sm bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border border-slate-700/80 flex items-center gap-2.5 text-sm font-medium"
+          className="fixed bottom-5 right-5 z-50 max-w-[min(24rem,calc(100%-2.5rem))] bg-slate-900 text-white px-4 py-3 rounded-lg shadow-xl border border-slate-700/80 flex items-center gap-2.5 text-sm font-medium"
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>

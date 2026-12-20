@@ -38,7 +38,7 @@ export function DashboardView() {
   const pendingReview = useMemo(
     () =>
       submissions.filter(
-        (s) => s.needsHumanReview && s.reviewStatus !== "teacher_approved"
+        (s) => s.reviewStatus !== "teacher_approved"
       ),
     [submissions]
   );
@@ -46,7 +46,7 @@ export function DashboardView() {
   const completedCount = useMemo(
     () =>
       submissions.filter(
-        (s) => !s.needsHumanReview || s.reviewStatus === "teacher_approved"
+        (s) => s.reviewStatus === "teacher_approved"
       ).length,
     [submissions]
   );
@@ -295,12 +295,12 @@ export function DashboardView() {
                   >
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
+                        <p className="text-sm font-semibold text-slate-900">
                           {exam.title}
                         </p>
                         {exam.approval ? (
                           <StatusBadge tone="emerald">
-                            Approved v{exam.approval.version}
+                            Ready for student papers · v{exam.approval.version}
                           </StatusBadge>
                         ) : (
                           <StatusBadge tone="slate">Draft Rubric</StatusBadge>
@@ -379,7 +379,7 @@ export function DashboardView() {
             <div className="divide-y divide-slate-100">
               {recentSubmissions.map((sub) => {
                 const isPending =
-                  sub.needsHumanReview && sub.reviewStatus !== "teacher_approved";
+                  sub.reviewStatus !== "teacher_approved";
                 return (
                   <button
                     key={sub.id}

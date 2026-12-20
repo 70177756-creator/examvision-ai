@@ -319,7 +319,7 @@ export function ReviewQueueView() {
         </div>
         <div className="flex flex-col gap-1 max-w-md">
           <h2 className="font-headline text-lg font-semibold text-light-on-surface">
-            No graded papers yet
+            No papers to review yet
           </h2>
           <p className="text-sm text-light-on-surface-variant">
             Once you scan and grade student answer sheets, they will appear here so you
@@ -442,6 +442,7 @@ export function ReviewQueueView() {
                 <button
                   key={sub.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedReviewId(sub.id)}
                   className={`text-left p-4 rounded-md border transition-all flex flex-col gap-2 ${
                     isSelected
@@ -471,7 +472,7 @@ export function ReviewQueueView() {
                         : "Pending Approval"}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between text-xs text-light-on-surface-variant">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 text-xs text-light-on-surface-variant">
                     <span className="font-mono">{sub.rollNumber}</span>
                     {isApproved ? (
                       <span className="font-bold text-light-on-surface">
@@ -485,12 +486,12 @@ export function ReviewQueueView() {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-light-on-surface-variant">
-                    <span className="truncate max-w-[160px]">
+                    <span className="min-w-0">
                       {ex?.title ?? "Exam"}
                       {sub.rubricVersion ? ` · v${sub.rubricVersion}` : ""}
                     </span>
                     <span>
-                      {attentionCount} attn · {confPct}% conf
+                      {attentionCount} flagged · {confPct}% confidence
                     </span>
                   </div>
                   <div className="flex items-center gap-1 text-[10px] text-slate-500">

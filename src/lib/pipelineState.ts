@@ -1,3 +1,4 @@
+import { getRubricReadiness, readinessLabel } from "./rubricValidation";
 import type {
   Exam,
   GradingProgress,
@@ -187,14 +188,18 @@ export function buildExamPrepPipeline(input: {
       };
   }
 
+  const savedReadiness = draft && (draft.readiness ?? (draft.details && getRubricReadiness(draft)));
   let rubric = stage("verify_rubric");
   if (approved)
-    rubric = stage("verify_rubric", "completed", `Approved v${version}`);
+    rubric = stage("verify_rubric", "completed",
+      savedReadiness?.total ? readinessLabel(savedReadiness) : exam
+        ? readinessLabel({ ready: exam.questions.length, total: exam.questions.length })
+        : "Approved v" + version);
   else if (step === 5 || draft?.complete || draft?.rubric)
     rubric = stage(
       "verify_rubric",
       error && step === 5 ? "failed" : "waiting_teacher",
-      input.dirty ? "Unsaved edits" : "Review and approve below",
+      savedReadiness?.total ? readinessLabel(savedReadiness) : input.dirty ? "Unsaved edits" : "Verify questions and marking scheme",
       step !== 5
         ? { kind: "approve_rubric", label: "Review rubric" }
         : undefined,
